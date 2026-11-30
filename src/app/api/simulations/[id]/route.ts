@@ -5,6 +5,7 @@ import { apiError, apiSuccess } from '@/lib/api-error';
 
 // Strict ownership check helper
 async function getOwnedSimulation(simulationId: string, userId: string) {
+  if (!simulationId || !userId) return null;
   const sim = await prisma.simulation.findUnique({ where: { id: simulationId } });
   if (!sim) return null;
   if (sim.userId !== userId) return null; // ownership isolation
@@ -23,9 +24,22 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const full = await prisma.simulation.findUnique({
     where: { id },
     include: {
-      agents: true,
+      agents: {
+        include: {
+          memories: {
+            orderBy: { roundNumber: 'asc' },
+            take: 25,
+          },
+        },
+      },
       relationships: true,
-      rounds: { orderBy: { roundNumber: 'asc' } },
+      rounds: {
+        orderBy: { roundNumber: 'asc' },
+        include: {
+          interactions: true,
+          snapshots: true,
+        },
+      },
       result: true,
       workerJob: true,
     },

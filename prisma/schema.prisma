@@ -8,14 +8,33 @@ generator client {
 }
 
 model User {
-  id            String       @id @default(uuid())
-  email         String       @unique
+  id            String              @id @default(uuid())
+  email         String              @unique
   name          String
   passwordHash  String
-  apiKey        String?      @unique
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
+  apiKey        String?             @unique
+  credits       Int                 @default(1000)
+  plan          String              @default("PRO") // FREE, STARTER, PRO, ENTERPRISE
+  createdAt     DateTime            @default(now())
+  updatedAt     DateTime            @updatedAt
   simulations   Simulation[]
+  transactions  CreditTransaction[]
+}
+
+model CreditTransaction {
+  id            String      @id @default(uuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  simulationId  String?
+  amount        Int         // positive for deposits/refunds, negative for usage deductions
+  balanceAfter  Int
+  description   String
+  type          String      // INITIAL_GRANT, SIMULATION_RESERVATION, SIMULATION_REFUND, TOPUP
+  status        String      @default("SETTLED") // SETTLED, PENDING, FAILED
+  createdAt     DateTime    @default(now())
+
+  @@index([userId])
+  @@index([simulationId])
 }
 
 model Simulation {
@@ -30,6 +49,8 @@ model Simulation {
   currentRound    Int                  @default(0)
   status          String               @default("DRAFT") // DRAFT, GENERATING_NETWORK, READY, RUNNING, PAUSED, COMPLETED, FAILED
   parameters      String               @default("{\"volatility\":0.35,\"clusteringCoefficient\":0.6,\"polarizationThreshold\":0.5}") // JSON string
+  creditCost      Int                  @default(0)
+  creditsDeducted Boolean              @default(false)
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
 
@@ -54,6 +75,9 @@ model Agent {
   archetype          String
   demographics       String              // JSON string: { age, location, education, occupation, incomeBracket }
   psychometrics      String              // JSON string: { openness, conscientiousness, extraversion, agreeableness, neuroticism, riskTolerance }
+  beliefs            String              @default("[]") // JSON string: string[] array of current beliefs/opinions (evolving)
+  motivations        String              @default("[]") // JSON string: string[] core immutable motivations
+  goals              String              @default("[]") // JSON string: string[] core immutable goals
   baselineSentiment  Float               // -1.0 to 1.0
   currentSentiment   Float               // -1.0 to 1.0
   currentStance      String
@@ -66,22 +90,54 @@ model Agent {
   sentInteractions   Interaction[]       @relation("SenderAgent")
   receivedInteractions Interaction[]     @relation("RecipientAgent")
   snapshots          AgentSnapshot[]
+  memories           AgentMemory[]
 
   @@index([simulationId])
 }
 
+model AgentMemory {
+  id                   String      @id @default(uuid())
+  simulationId         String
+  agentId              String
+  agent                Agent       @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  roundNumber          Int
+  memoryType           String      @default("INTERACTION") // INTERACTION, OBSERVATION, REFLECTION
+  category             String      @default("EPISODIC")    // EPISODIC, SOCIAL, BELIEF, EXPERIENCE, EVENT
+  content              String
+  salience             Float       @default(0.50)          // Importance weight 0.0 - 1.0
+  sentimentShift       Float       @default(0.00)          // Sentiment change caused by memory -1.0 to 1.0
+  emotionalValence     Float       @default(0.00)          // Emotional tone -1.0 to 1.0
+  topic                String      @default("general")     // Primary topic tag for semantic matching
+  counterpartAgentId   String?                             // Related agent if social memory
+  interactionId        String?                             // Link to source interaction if applicable
+  accessCount          Int         @default(0)             // Retrieval frequency
+  lastAccessedRound    Int?                                // Round when last retrieved
+  isPreserved          Boolean     @default(false)         // Milestone experience that resists decay
+  createdAt            DateTime    @default(now())
+
+  @@index([simulationId, agentId])
+  @@index([agentId, category])
+  @@index([agentId, counterpartAgentId])
+  @@index([agentId, roundNumber])
+  @@index([simulationId, agentId, salience])
+}
+
 model AgentRelationship {
-  id               String      @id @default(uuid())
-  simulationId     String
-  simulation       Simulation  @relation(fields: [simulationId], references: [id], onDelete: Cascade)
-  sourceAgentId    String
-  sourceAgent      Agent       @relation("SourceAgent", fields: [sourceAgentId], references: [id], onDelete: Cascade)
-  targetAgentId    String
-  targetAgent      Agent       @relation("TargetAgent", fields: [targetAgentId], references: [id], onDelete: Cascade)
-  relationshipType String      @default("PEER") // PEER, ADVERSARY, INFLUENCER_FOLLOWER, COLLEAGUE, ACQUAINTANCE
-  weight           Float       @default(0.50)   // 0.0 to 1.0
-  trustScore       Float       @default(0.50)   // 0.0 to 1.0
-  createdAt        DateTime    @default(now())
+  id                    String      @id @default(uuid())
+  simulationId          String
+  simulation            Simulation  @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+  sourceAgentId         String
+  sourceAgent           Agent       @relation("SourceAgent", fields: [sourceAgentId], references: [id], onDelete: Cascade)
+  targetAgentId         String
+  targetAgent           Agent       @relation("TargetAgent", fields: [targetAgentId], references: [id], onDelete: Cascade)
+  relationshipType      String      @default("PEER") // PEER, ADVERSARY, INFLUENCER_FOLLOWER, COLLEAGUE, ACQUAINTANCE
+  weight                Float       @default(0.50)   // 0.0 to 1.0
+  trustScore            Float       @default(0.50)   // 0.0 to 1.0
+  influenceStrength     Float       @default(0.50)   // 0.0 to 1.0
+  ideologicalSimilarity Float       @default(0.00)   // -1.0 to 1.0
+  interactionFrequency  Int         @default(3)      // 1 to 10
+  relationshipDirection String      @default("DIRECTED") // DIRECTED, MUTUAL, ASYMMETRIC
+  createdAt             DateTime    @default(now())
 
   @@unique([simulationId, sourceAgentId, targetAgentId])
   @@index([simulationId])
@@ -156,7 +212,9 @@ model SimulationResult {
   keyFrictionPoints         String      // JSON string: array of { topic, severity, quotes, agentCount }
   unexpectedFindings        String      // JSON string: array of { insight, explanation, emergentGroup }
   strategicRecommendations  String      // JSON string: array of { action, expectedImpact, targetArchetype }
+  fullReport                String?     // Complete validated IntelligenceReport JSON
   createdAt                 DateTime    @default(now())
+  updatedAt                 DateTime    @default(now()) @updatedAt
 }
 
 model WorkerJob {
@@ -173,5 +231,14 @@ model WorkerJob {
   updatedAt     DateTime   @updatedAt
 
   @@index([status])
+}
+
+model ApiRateLimit {
+  id        String   @id @default(uuid())
+  provider  String   @default("gemini")
+  model     String   @default("default")
+  createdAt DateTime @default(now())
+
+  @@index([provider, createdAt])
 }
 

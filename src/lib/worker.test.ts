@@ -12,6 +12,9 @@ let testUserId: string;
 let testSimId: string;
 
 before(async () => {
+  // Clear any orphaned QUEUED jobs from previous aborted tests
+  await prisma.workerJob.deleteMany({ where: { status: 'QUEUED' } }).catch(() => {});
+
   // Create test user and simulation
   const user = await prisma.user.create({
     data: {

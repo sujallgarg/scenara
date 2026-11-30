@@ -9,7 +9,7 @@ export async function GET(req: NextRequest) {
 
   const user = await prisma.user.findUnique({
     where: { id: auth.userId },
-    select: { id: true, email: true, name: true, apiKey: true, createdAt: true },
+    select: { id: true, email: true, name: true, apiKey: true, credits: true, plan: true, createdAt: true },
   });
   if (!user) return apiError('User not found', 404);
   return apiSuccess({ user });

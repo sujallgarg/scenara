@@ -12,16 +12,16 @@ import {
 import { GET as geminiValidateHandler } from '../src/app/api/gemini/validate/route';
 
 describe('Gemini Integration, Models and Cost Estimations', () => {
-  it('Configures approved Gemini 2.5 Flash model and fallback', () => {
-    assert.equal(MODELS.NETWORK_GENERATION, 'gemini-2.5-flash');
-    assert.equal(MODELS.AGENT_INTERACTION, 'gemini-2.5-flash');
-    assert.equal(MODELS.ANALYSIS, 'gemini-2.5-flash');
-    assert.equal(MODELS.FALLBACK, 'gemini-1.5-flash');
+  it('Configures approved Gemini model and fallback', () => {
+    assert.equal(MODELS.NETWORK_GENERATION, process.env.GROQ_MODEL || 'openai/gpt-oss-120b');
+    assert.equal(MODELS.AGENT_INTERACTION, process.env.GROQ_MODEL || 'openai/gpt-oss-120b');
+    assert.equal(MODELS.ANALYSIS, process.env.GROQ_MODEL_ANALYSIS || 'openai/gpt-oss-120b');
+    assert.equal(MODELS.FALLBACK, process.env.GROQ_FALLBACK_MODEL || 'openai/gpt-oss-20b');
   });
 
   it('Defines appropriate API rate limits for Gemini Flash models', () => {
-    assert.equal(RATE_LIMITS.RPM, 15);
-    assert.equal(RATE_LIMITS.RPD, 1500);
+    assert.equal(RATE_LIMITS.RPM, Number(process.env.GROQ_RPM) || 60);
+    assert.equal(RATE_LIMITS.RPD, 14400);
     assert.equal(RATE_LIMITS.TPM, 1_000_000);
   });
 
@@ -94,15 +94,15 @@ describe('Gemini Integration, Models and Cost Estimations', () => {
   });
 
   it('validateGeminiConnection handles missing GEMINI_API_KEY gracefully', async () => {
-    const originalKey = process.env.GEMINI_API_KEY;
+    const originalKey = process.env.GROQ_API_KEY;
     try {
-      process.env.GEMINI_API_KEY = '';
+      process.env.GROQ_API_KEY = '';
       const result = await validateGeminiConnection();
       assert.equal(result.valid, false);
-      assert.ok(result.error?.includes('GEMINI_API_KEY is not set'));
-      assert.equal(result.model, 'gemini-2.5-flash');
+      assert.ok(result.error?.includes('GROQ_API_KEY is not set'));
+      assert.equal(result.model, MODELS.NETWORK_GENERATION);
     } finally {
-      process.env.GEMINI_API_KEY = originalKey;
+      process.env.GROQ_API_KEY = originalKey;
     }
   });
 
@@ -112,7 +112,7 @@ describe('Gemini Integration, Models and Cost Estimations', () => {
 
     const data = await res.json();
     assert.ok(data.models);
-    assert.equal(data.models.NETWORK_GENERATION, 'gemini-2.5-flash');
+    assert.equal(data.models.NETWORK_GENERATION, MODELS.NETWORK_GENERATION);
     assert.ok(data.rateLimits);
     assert.ok(data.sampleCostEstimates);
     assert.ok(data.sampleCostEstimates.small);

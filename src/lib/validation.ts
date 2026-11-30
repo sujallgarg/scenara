@@ -15,8 +15,8 @@ export const SimulationCreateSchema = z.object({
   title: z.string().min(1).max(200),
   scenarioPrompt: z.string().min(10).max(5000),
   domain: z.string().min(1).max(100),
-  agentCount: z.number().int().min(10).max(100).default(30),
-  totalRounds: z.number().int().min(1).max(20).default(5),
+  agentCount: z.number().int().min(10, 'Minimum 10 agents required').max(30, 'Pre-launch limit: maximum 30 agents allowed').default(30),
+  totalRounds: z.number().int().min(1, 'Minimum 1 round required').max(3, 'Pre-launch limit: maximum 3 rounds allowed').default(3),
   parameters: z.object({
     volatility: z.number().min(0.1).max(1.0).default(0.35),
     clusteringCoefficient: z.number().min(0.1).max(1.0).default(0.6),

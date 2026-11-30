@@ -4,6 +4,11 @@ import { hashPassword, generateApiKey } from './auth';
 const prisma = new PrismaClient();
 
 async function main() {
+  if (process.env.NODE_ENV === 'production') {
+    console.log('[Seed] Seeding is disabled in production environments.');
+    return;
+  }
+
   const passwordHash = await hashPassword('testpass123');
   const apiKey = generateApiKey();
   const user = await prisma.user.upsert({

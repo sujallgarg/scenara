@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { verifyPassword, generateToken } from '@/lib/auth';
+import { verifyPassword, generateToken, COOKIE_OPTIONS } from '@/lib/auth';
 import { apiError, apiSuccess } from '@/lib/api-error';
 import { LoginSchema } from '@/lib/validation';
 
@@ -20,10 +20,14 @@ export async function POST(req: NextRequest) {
     if (!valid) return apiError('Invalid credentials', 401);
 
     const token = generateToken({ userId: user.id, email: user.email });
-    return apiSuccess({
+    const response = apiSuccess({
       token,
-      user: { id: user.id, email: user.email, name: user.name },
+      user: { id: user.id, email: user.email, name: user.name, credits: user.credits, plan: user.plan },
     });
+
+    response.cookies.set('token', token, COOKIE_OPTIONS);
+
+    return response;
   } catch (err) {
     console.error('[login]', err);
     return apiError('Internal server error', 500);

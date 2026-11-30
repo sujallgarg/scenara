@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { hashPassword, generateToken, generateApiKey } from '@/lib/auth';
+import { hashPassword, generateToken, generateApiKey, COOKIE_OPTIONS } from '@/lib/auth';
 import { apiError, apiSuccess } from '@/lib/api-error';
 import { RegisterSchema } from '@/lib/validation';
 
@@ -24,10 +24,14 @@ export async function POST(req: NextRequest) {
 
     const token = generateToken({ userId: user.id, email: user.email });
 
-    return apiSuccess({
+    const response = apiSuccess({
       token,
       user: { id: user.id, email: user.email, name: user.name, apiKey: user.apiKey },
     }, 201);
+
+    response.cookies.set('token', token, COOKIE_OPTIONS);
+
+    return response;
   } catch (err) {
     console.error('[register]', err);
     return apiError('Internal server error', 500);

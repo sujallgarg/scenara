@@ -60,7 +60,7 @@ describe('Simulation Ownership and Isolation', () => {
         scenarioPrompt: 'A simulation of competitive dynamics in the autonomous vehicle market',
         domain: 'Autonomous Vehicles',
         agentCount: 20,
-        totalRounds: 4,
+        totalRounds: 3,
         parameters: {
           volatility: 0.4,
           clusteringCoefficient: 0.5,
