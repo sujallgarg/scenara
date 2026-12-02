@@ -5,12 +5,13 @@
   "scripts": {
     "dev": "next dev -p 3001",
     "build": "next build",
-    "start": "next start -H 0.0.0.0",
+
     "lint": "next lint",
     "sync:supabase": "tsx scripts/sync-to-supabase.ts",
     "test": "tsx --test tests/**/*.test.ts"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
     "lucide-react": "^1.16.0",
     "next": "^15.1.7",
     "react": "^19.0.0",
