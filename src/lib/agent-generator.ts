@@ -71,6 +71,13 @@ const INCOME_BRACKETS = [
   '$45k - $70k', '$70k - $100k', '$100k - $150k', '$150k - $250k', '$250k+',
 ];
 
+function isRegulatoryOrPolicyScenario(scenarioPrompt: string, domain: string): boolean {
+  const text = `${scenarioPrompt} ${domain}`.toLowerCase();
+  return /\b(policy|regulation|regulatory|law|legislation|municipal|government|civic|compliance|zoning|tax|mandate|public sector)\b/.test(
+    text
+  );
+}
+
 /**
  * Generates an individualized synthetic persona tailored to the scenario and domain.
  */
@@ -80,10 +87,23 @@ export function generateProceduralAgent(
   domain: string,
   seed: number = Date.now() + index
 ): SynthesizedAgent {
-  const firstName = FIRST_NAMES[(seed + index * 7) % FIRST_NAMES.length];
-  const lastName = LAST_NAMES[(seed + index * 13) % LAST_NAMES.length];
+  // Interleave global/foreign and Indian names evenly by index so cohorts are always culturally mixed
+  const indianFirst = ['Aarav', 'Priya', 'Karan', 'Ananya', 'Rohan', 'Vikram', 'Siddharth', 'Neha', 'Arjun', 'Divya'];
+  const indianLast = ['Patel', 'Sharma', 'Mehta', 'Iyer', 'Verma', 'Kapoor', 'Banerjee', 'Nair', 'Rao', 'Kulkarni'];
+  const globalFirst = ['Elena', 'Marcus', 'Chloe', 'Kenji', 'Fatima', 'Liam', 'Mateo', 'Mei', 'Freja', 'Dante', 'Amara', 'Lucas', 'Hana', 'Nikolai', 'Camila', 'Gabriel', 'Yuki', 'Zara', 'Tobias', 'Noor'];
+  const globalLast = ['Rostova', 'Vance', 'Zhao', 'Lin', 'Morales', 'Dupont', 'Tanaka', 'O\'Connor', 'Hassan', 'Silva', 'Lindqvist', 'Rossi', 'Adeyemi', 'Sato', 'Volkov', 'Mercer', 'Takahashi', 'Gomez', 'Novak', 'Fontana'];
+
+  const useIndian = index % 3 === 0; // ~33% Indian, ~67% diverse global/foreign names
+  const firstPool = useIndian ? indianFirst : globalFirst;
+  const lastPool = useIndian ? indianLast : globalLast;
+  const firstName = firstPool[(Math.abs(seed) + index) % firstPool.length];
+  const lastName = lastPool[(Math.abs(seed) + index * 3) % lastPool.length];
   const name = `${firstName} ${lastName}`;
-  const archetype = ARCHETYPES[index % ARCHETYPES.length];
+  const rawArchetype = ARCHETYPES[index % ARCHETYPES.length];
+  const archetype =
+    rawArchetype === 'REGULATOR' && !isRegulatoryOrPolicyScenario(scenarioPrompt, domain)
+      ? 'VALUE_OPTIMIZER'
+      : rawArchetype;
 
   // Deterministic but varied psychometrics
   const pseudoRandom = (offset: number) => {
@@ -216,6 +236,11 @@ async function generateLlmBatch(
     topP: 0.95,
   });
 
+  const includeRegulators = isRegulatoryOrPolicyScenario(scenarioPrompt, domain);
+  const audienceGuidance = includeRegulators
+    ? 'Include relevant regulators, policy analysts, operators, skeptics, and affected citizens/businesses.'
+    : 'Generate personas grounded in the actual target audience (everyday consumers, buyers, practitioners, skeptics, budget-constrained users, and incumbent-loyalists). Do NOT overpopulate with regulators or C-suite executives unless the scenario explicitly targets them.';
+
   const prompt = `You are the Scenara Multi-Agent Persona Engine.
 Generate an array of exactly ${batchCount} distinct, realistic human agent personas for a simulation world.
 
@@ -226,10 +251,12 @@ DOMAIN:
 ${domain}
 
 REQUIREMENTS:
-1. Every agent must have a distinct professional background, role, and personality.
-2. Ensure realistic ideological diversity: include enthusiasts, skeptics, pragmatists, risk-averse operators, and domain regulators.
-3. Include specific, concrete beliefs, motivations, and goals related to the scenario.
-4. Output valid JSON adhering strictly to this schema:
+1. Every agent must have a distinct demographic, professional background, financial constraint, risk tolerance, and technology adoption level.
+2. Name Diversity: Use a balanced mix of international/foreign names (e.g., American, European, East Asian, Middle Eastern, African, Latin American) AND Indian names—do NOT use only Indian names or only foreign names, and never repeat first or last names across agents in the batch.
+3. ${audienceGuidance}
+4. Ensure genuine ideological diversity: include strong skeptics, budget-sensitive pragmatists, undecided evaluators, and conditional supporters—never make everyone agree.
+5. Include specific, concrete beliefs, motivations, goals, and an independent initial stance related to the scenario.
+6. Output valid JSON adhering strictly to this schema:
 {
   "agents": [
     {
@@ -384,29 +411,24 @@ export async function saveAgentsBatch(
   for (let i = 0; i < agents.length; i += batchSize) {
     const chunk = agents.slice(i, i + batchSize);
 
-    await prisma.$transaction(async (tx) => {
-      // 1. Create Agents
-      for (const a of chunk) {
-        await tx.agent.create({
-          data: {
-            simulationId,
-            name: a.name,
-            avatarSeed: a.avatarSeed,
-            role: a.role,
-            archetype: a.archetype,
-            demographics: JSON.stringify(a.demographics),
-            psychometrics: JSON.stringify(a.psychometrics),
-            beliefs: JSON.stringify(a.beliefs),
-            motivations: JSON.stringify(a.motivations),
-            goals: JSON.stringify(a.goals),
-            baselineSentiment: a.baselineSentiment,
-            currentSentiment: a.currentSentiment,
-            currentStance: a.currentStance,
-            stubbornness: a.stubbornness,
-            influenceScore: a.influenceScore,
-          },
-        });
-      }
+    await prisma.agent.createMany({
+      data: chunk.map((a) => ({
+        simulationId,
+        name: a.name,
+        avatarSeed: a.avatarSeed,
+        role: a.role,
+        archetype: a.archetype,
+        demographics: JSON.stringify(a.demographics),
+        psychometrics: JSON.stringify(a.psychometrics),
+        beliefs: JSON.stringify(a.beliefs),
+        motivations: JSON.stringify(a.motivations),
+        goals: JSON.stringify(a.goals),
+        baselineSentiment: a.baselineSentiment,
+        currentSentiment: a.currentSentiment,
+        currentStance: a.currentStance,
+        stubbornness: a.stubbornness,
+        influenceScore: a.influenceScore,
+      })),
     });
 
     savedTotal += chunk.length;

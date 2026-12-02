@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthFromRequest } from '@/lib/auth';
 
-const POLL_INTERVAL_MS = 2000; // Poll DB every 2s
+const POLL_INTERVAL_MS = 1000; // Poll DB every 1s
 const HEARTBEAT_INTERVAL_MS = 15000; // Send heartbeat every 15s
 const MAX_DURATION_MS = 10 * 60 * 1000; // 10 min max stream duration
 
@@ -107,13 +107,21 @@ export async function GET(
         try {
           const current = await prisma.simulation.findUnique({
             where: { id: simulationId },
-            include: {
-              workerJob: true,
+            select: {
+              status: true,
+              currentRound: true,
+              totalRounds: true,
+              agentCount: true,
+              workerJob: { select: { status: true, lastError: true } },
               _count: { select: { agents: true, interactions: true } },
               rounds: {
                 orderBy: { roundNumber: 'desc' },
                 take: 1,
-                include: { _count: { select: { interactions: true } } },
+                select: {
+                  roundNumber: true,
+                  status: true,
+                  _count: { select: { interactions: true } },
+                },
               },
             },
           });

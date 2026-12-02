@@ -3,7 +3,7 @@ import { claimNextJob, completeJob, failJob, recoverStalledJobs } from './lib/wo
 import { prisma } from './lib/prisma';
 import { runSimulationOrchestrator } from './lib/simulation-engine';
 
-const POLL_INTERVAL_MS = 3000;
+const POLL_INTERVAL_MS = 1000;
 const RECOVERY_INTERVAL_MS = 5 * 60 * 1000; // Run recovery every 5 minutes
 
 let isShuttingDown = false;

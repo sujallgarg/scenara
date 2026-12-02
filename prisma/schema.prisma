@@ -8,51 +8,55 @@ generator client {
 }
 
 model User {
-  id            String              @id @default(uuid())
-  email         String              @unique
-  name          String
-  passwordHash  String
-  apiKey        String?             @unique
-  credits       Int                 @default(1000)
-  plan          String              @default("PRO") // FREE, STARTER, PRO, ENTERPRISE
-  createdAt     DateTime            @default(now())
-  updatedAt     DateTime            @updatedAt
-  simulations   Simulation[]
-  transactions  CreditTransaction[]
+  id               String            @id @default(uuid())
+  email            String            @unique
+  name             String
+  passwordHash     String
+  apiKey           String?           @unique
+  ideaPasses       Int               @default(0) // Purchased $5 idea passes available
+  totalSpentUsd    Int               @default(0) // Total USD spent by user on passes
+  plan             String            @default("PRO") // FREE, STARTER, PRO, ENTERPRISE
+  llmConfig        String?           // Encrypted JSON for user's custom BYO-LLM provider
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  simulations      Simulation[]
+  passTransactions PassTransaction[]
 }
 
-model CreditTransaction {
-  id            String      @id @default(uuid())
-  userId        String
-  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  simulationId  String?
-  amount        Int         // positive for deposits/refunds, negative for usage deductions
-  balanceAfter  Int
-  description   String
-  type          String      // INITIAL_GRANT, SIMULATION_RESERVATION, SIMULATION_REFUND, TOPUP
-  status        String      @default("SETTLED") // SETTLED, PENDING, FAILED
-  createdAt     DateTime    @default(now())
+model PassTransaction {
+  id           String   @id @default(uuid())
+  userId       String
+  userName     String   @default("")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  simulationId String?
+  passesDelta  Int      // +N for purchase/refund, -1 for simulation use
+  passesAfter  Int
+  amountUsd    Int      @default(0) // USD spent (+5, +15) or refunded (-5), 0 on pass redemption
+  description  String
+  type         String   // PASS_PURCHASE, PASS_REDEMPTION, PASS_REFUND
+  status       String   @default("SETTLED") // SETTLED, PENDING, FAILED
+  createdAt    DateTime @default(now())
 
   @@index([userId])
   @@index([simulationId])
 }
 
 model Simulation {
-  id              String               @id @default(uuid())
-  userId          String
-  user            User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
-  title           String
-  scenarioPrompt  String
-  domain          String
-  agentCount      Int                  @default(30)
-  totalRounds     Int                  @default(5)
-  currentRound    Int                  @default(0)
-  status          String               @default("DRAFT") // DRAFT, GENERATING_NETWORK, READY, RUNNING, PAUSED, COMPLETED, FAILED
-  parameters      String               @default("{\"volatility\":0.35,\"clusteringCoefficient\":0.6,\"polarizationThreshold\":0.5}") // JSON string
-  creditCost      Int                  @default(0)
-  creditsDeducted Boolean              @default(false)
-  createdAt       DateTime             @default(now())
-  updatedAt       DateTime             @updatedAt
+  id                String               @id @default(uuid())
+  userId            String
+  user              User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title             String
+  scenarioPrompt    String
+  domain            String
+  agentCount        Int                  @default(30)
+  totalRounds       Int                  @default(5)
+  currentRound      Int                  @default(0)
+  status            String               @default("DRAFT") // DRAFT, GENERATING_NETWORK, READY, RUNNING, PAUSED, COMPLETED, FAILED
+  parameters        String               @default("{\"volatility\":0.35,\"clusteringCoefficient\":0.6,\"polarizationThreshold\":0.5}") // JSON string
+  priceUsd          Int                  @default(0) // 0 for 1st free idea, 5 for paid idea
+  paymentAuthorized Boolean              @default(false)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
 
   agents          Agent[]
   relationships   AgentRelationship[]

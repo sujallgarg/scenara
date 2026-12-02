@@ -4,6 +4,7 @@ import { getAuthFromRequest } from '@/lib/auth';
 import { apiError, apiSuccess } from '@/lib/api-error';
 import { generateIntelligenceReport } from '@/lib/analytics-engine';
 import { hasLlmApiKey } from '@/lib/gemini';
+import { getUserLlmConfig } from '@/lib/user-llm';
 import { IntelligenceReportSchema } from '@/lib/analytics-schemas';
 
 export async function GET(
@@ -25,7 +26,7 @@ export async function GET(
     where: { simulationId: id },
   });
 
-  if (existingResult?.fullReport && !regenerate) {
+  if (existingResult?.fullReport && sim.status === 'COMPLETED' && !regenerate) {
     try {
       const parsed = IntelligenceReportSchema.parse(JSON.parse(existingResult.fullReport));
       return apiSuccess({ report: parsed, cached: true });
@@ -36,7 +37,8 @@ export async function GET(
 
   // Generate fresh report
   try {
-    const hasApiKey = hasLlmApiKey();
+    const userLlm = await getUserLlmConfig(auth.userId);
+    const hasApiKey = hasLlmApiKey() || Boolean(userLlm?.enabled && userLlm.verified);
     const report = await generateIntelligenceReport(id, { useLiveLlm: hasApiKey });
     return apiSuccess({ report, cached: false });
   } catch (err) {
@@ -57,7 +59,8 @@ export async function POST(
   if (!sim || sim.userId !== auth.userId) return apiError('Simulation not found', 404);
 
   try {
-    const hasApiKey = hasLlmApiKey();
+    const userLlm = await getUserLlmConfig(auth.userId);
+    const hasApiKey = hasLlmApiKey() || Boolean(userLlm?.enabled && userLlm.verified);
     const report = await generateIntelligenceReport(id, { useLiveLlm: hasApiKey });
     return apiSuccess({ report, regenerated: true });
   } catch (err) {

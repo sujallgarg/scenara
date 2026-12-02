@@ -12,7 +12,7 @@ export default function TermsOfServicePage() {
           Scenara provides AI-simulated multi-agent feedback to help founders stress-test product and startup ideas. Simulation outputs are structured analytical previews and do not constitute financial, legal, or guaranteed market advice.
         </p>
         <p className="text-sm text-slate-600 leading-relaxed">
-          During the pre-launch phase, simulations are limited to 30 AI agents and 3 rounds per session. For support, contact{' '}
+          During the Beta phase, simulations using Scenara&apos;s built-in LLM are limited to 15 AI agents and 2 rounds per session (or up to 100 agents and 3 rounds when using your own verified LLM API). For support, contact{' '}
           <a href="mailto:hello@scenara.ai" className="text-emerald-600 underline">hello@scenara.ai</a>.
         </p>
       </div>

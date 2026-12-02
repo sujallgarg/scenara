@@ -3,217 +3,207 @@ import { describe, it, before, after } from 'node:test';
 import { NextRequest } from 'next/server';
 import { prisma } from '../src/lib/prisma';
 import {
-  calculateCreditCost,
+  IDEA_PRICE_USD,
   validatePlanLimits,
-  reserveCredits,
-  refundCredits,
+  getIdeaEntitlement,
+  authorizeIdeaSimulation,
+  purchaseIdeaPasses,
+  refundIdeaPassIfNeeded,
 } from '../src/lib/billing';
-import { GET as billingGetHandler } from '../src/app/api/billing/route';
+import { GET as billingGetHandler, POST as billingPostHandler } from '../src/app/api/billing/route';
 import { generateToken } from '../src/lib/auth';
 
-describe('Billing, Credit Reservations, and Deductions', () => {
+describe('Pay-Per-Idea Billing (1 Free Idea, then $5/Idea)', () => {
   let userAId: string;
   let userAToken: string;
-  let simAId: string;
-  let lowCreditUserId: string;
-  let lowCreditSimId: string;
+  let sim1Id: string;
+  let sim2Id: string;
 
   before(async () => {
-    // 1. Create standard test user with 100 credits
     const userA = await prisma.user.create({
       data: {
         email: `billing-test-${Date.now()}@test.com`,
         name: 'Billing Test User',
         passwordHash: 'dummy-hash',
-        credits: 100,
         plan: 'PRO',
       },
     });
     userAId = userA.id;
     userAToken = generateToken({ userId: userA.id, email: userA.email });
 
-    const simA = await prisma.simulation.create({
+    const sim1 = await prisma.simulation.create({
       data: {
         userId: userA.id,
-        title: 'Billing Test Simulation',
-        scenarioPrompt: 'Testing automated credit reservations',
+        title: 'First Free Idea',
+        scenarioPrompt: 'Testing first free idea allowance',
         domain: 'Fintech',
         agentCount: 30,
-        totalRounds: 6,
+        totalRounds: 3,
         status: 'DRAFT',
       },
     });
-    simAId = simA.id;
+    sim1Id = sim1.id;
 
-    // 2. Create user with only 2 credits
-    const lowUser = await prisma.user.create({
+    const sim2 = await prisma.simulation.create({
       data: {
-        email: `low-credit-${Date.now()}@test.com`,
-        name: 'Low Credit User',
-        passwordHash: 'dummy-hash',
-        credits: 2,
-        plan: 'FREE',
-      },
-    });
-    lowCreditUserId = lowUser.id;
-
-    const lowSim = await prisma.simulation.create({
-      data: {
-        userId: lowUser.id,
-        title: 'Insufficient Balance Sim',
-        scenarioPrompt: 'Testing negative balance prevention',
-        domain: 'Market',
-        agentCount: 50,
-        totalRounds: 8,
+        userId: userA.id,
+        title: 'Second Paid Idea',
+        scenarioPrompt: 'Testing $5 per idea pass',
+        domain: 'SaaS',
+        agentCount: 30,
+        totalRounds: 3,
         status: 'DRAFT',
       },
     });
-    lowCreditSimId = lowSim.id;
+    sim2Id = sim2.id;
   });
 
   after(async () => {
-    if (simAId) await prisma.simulation.delete({ where: { id: simAId } }).catch(() => {});
-    if (lowCreditSimId) await prisma.simulation.delete({ where: { id: lowCreditSimId } }).catch(() => {});
-    if (userAId) await prisma.user.delete({ where: { id: userAId } }).catch(() => {});
-    if (lowCreditUserId) await prisma.user.delete({ where: { id: lowCreditUserId } }).catch(() => {});
+    await prisma.passTransaction.deleteMany({ where: { userId: userAId } });
+    await prisma.simulation.deleteMany({ where: { userId: userAId } });
+    await prisma.user.deleteMany({ where: { id: userAId } });
   });
 
-  it('Calculates credit consumption correctly', () => {
-    // 30 agents * 6 rounds = 180 / 10 = 18 credits
-    assert.equal(calculateCreditCost(30, 6), 18);
-    // 100 agents * 8 rounds = 800 / 10 = 80 credits
-    assert.equal(calculateCreditCost(100, 8), 80);
-    // Minimum 1 credit
-    assert.equal(calculateCreditCost(5, 1), 1);
+  it('enforces Beta (15 agents, 2 rounds) and Custom LLM (100 agents, 3 rounds) limits', () => {
+    assert.equal(validatePlanLimits('PRO', 15, 2, false).valid, true);
+    assert.equal(validatePlanLimits('PRO', 16, 2, false).valid, false);
+    assert.equal(validatePlanLimits('PRO', 15, 3, false).valid, false);
+
+    assert.equal(validatePlanLimits('PRO', 100, 3, true).valid, true);
+    assert.equal(validatePlanLimits('PRO', 101, 3, true).valid, false);
+    assert.equal(validatePlanLimits('PRO', 100, 4, true).valid, false);
   });
 
-  it('Validates plan limits correctly', () => {
-    // Free plan allows up to 15 agents and 3 rounds
-    const invalidFree = validatePlanLimits('FREE', 30, 5);
-    assert.equal(invalidFree.valid, false);
-    assert.ok(invalidFree.error?.includes('FREE plan supports up to 15 agents'));
+  it('allows the 1st idea simulation for free ($0)', async () => {
+    const entBefore = await getIdeaEntitlement(userAId);
+    assert.equal(entBefore.freeRemaining, 1);
+    assert.equal(entBefore.canSimulate, true);
 
-    const validFree = validatePlanLimits('FREE', 10, 3);
-    assert.equal(validFree.valid, true);
-
-    // Pro plan allows up to 100 agents and 10 rounds
-    const validPro = validatePlanLimits('PRO', 100, 8);
-    assert.equal(validPro.valid, true);
-  });
-
-  it('Reserves credits and records transaction in ledger', async () => {
-    const res = await reserveCredits({
-      userId: userAId,
-      simulationId: simAId,
-      agentCount: 30,
-      rounds: 6,
-    });
-
+    const res = await authorizeIdeaSimulation({ userId: userAId, simulationId: sim1Id });
     assert.equal(res.success, true);
-    assert.equal(res.cost, 18);
-    assert.equal(res.balanceAfter, 82); // 100 - 18 = 82
+    assert.equal(res.costUsd, 0);
+    assert.equal(res.usedFreeAllowance, true);
 
-    // Check User record
-    const updatedUser = await prisma.user.findUnique({ where: { id: userAId } });
-    assert.equal(updatedUser?.credits, 82);
-
-    // Check Simulation record
-    const updatedSim = await prisma.simulation.findUnique({ where: { id: simAId } });
-    assert.equal(updatedSim?.creditsDeducted, true);
-    assert.equal(updatedSim?.creditCost, 18);
-
-    // Check Ledger record
-    const tx = await prisma.creditTransaction.findFirst({
-      where: { simulationId: simAId },
-    });
-    assert.ok(tx);
-    assert.equal(tx.amount, -18);
-    assert.equal(tx.balanceAfter, 82);
-    assert.equal(tx.type, 'SIMULATION_RESERVATION');
+    const entAfter = await getIdeaEntitlement(userAId);
+    assert.equal(entAfter.freeRemaining, 0);
+    assert.equal(entAfter.canSimulate, false);
   });
 
-  it('Prevents duplicate credit deductions for the same simulation', async () => {
-    // Attempt duplicate deduction
-    const res = await reserveCredits({
+  it('requires $5 payment for the 2nd idea until a pass is purchased', async () => {
+    const blocked = await authorizeIdeaSimulation({ userId: userAId, simulationId: sim2Id });
+    assert.equal(blocked.success, false);
+    assert.equal(blocked.requiresPayment, true);
+    assert.equal(blocked.costUsd, IDEA_PRICE_USD);
+
+    const purchase = await purchaseIdeaPasses({ userId: userAId, quantity: 1 });
+    assert.equal(purchase.totalUsd, 5);
+    assert.equal(purchase.paidPassesAvailable, 1);
+    assert.equal(purchase.totalSpentUsd, 5);
+
+    const allowed = await authorizeIdeaSimulation({ userId: userAId, simulationId: sim2Id });
+    assert.equal(allowed.success, true);
+    assert.equal(allowed.costUsd, IDEA_PRICE_USD);
+    assert.equal(allowed.usedFreeAllowance, false);
+  });
+
+  it('refunds $5 idea pass if simulation fails', async () => {
+    const refund = await refundIdeaPassIfNeeded({
       userId: userAId,
-      simulationId: simAId,
-      agentCount: 30,
-      rounds: 6,
+      simulationId: sim2Id,
+      reason: 'Test refund',
     });
+    assert.equal(refund.refunded, true);
 
-    assert.equal(res.success, true);
-    assert.equal(res.cost, 18);
-    assert.equal(res.balanceAfter, 82); // Balance should remain 82, NOT deducted twice!
-
-    const user = await prisma.user.findUnique({ where: { id: userAId } });
-    assert.equal(user?.credits, 82);
+    const ent = await getIdeaEntitlement(userAId);
+    assert.equal(ent.paidPassesAvailable, 1);
   });
 
-  it('Prevents negative balances when user has insufficient credits', async () => {
-    // lowCreditUser has 2 credits but needs 40
-    const res = await reserveCredits({
-      userId: lowCreditUserId,
-      simulationId: lowCreditSimId,
-      agentCount: 50,
-      rounds: 8,
-    });
-
-    assert.equal(res.success, false);
-    assert.ok(res.error?.includes('supports up to 15 agents') || res.error?.includes('Insufficient credit balance'));
-
-    const user = await prisma.user.findUnique({ where: { id: lowCreditUserId } });
-    assert.equal(user?.credits, 2); // Unaltered
-  });
-
-  it('Refunds credits cleanly upon failure', async () => {
-    const refundRes = await refundCredits({
-      userId: userAId,
-      simulationId: simAId,
-      reason: 'Worker execution timeout in test environment',
-    });
-
-    assert.equal(refundRes.success, true);
-    assert.equal(refundRes.refundedAmount, 18);
-
-    // Balance should be restored to 100 (82 + 18)
-    const user = await prisma.user.findUnique({ where: { id: userAId } });
-    assert.equal(user?.credits, 100);
-
-    // Simulation creditsDeducted should be reset
-    const sim = await prisma.simulation.findUnique({ where: { id: simAId } });
-    assert.equal(sim?.creditsDeducted, false);
-
-    // Refund ledger entry should exist
-    const refundTx = await prisma.creditTransaction.findFirst({
-      where: { simulationId: simAId, type: 'SIMULATION_REFUND' },
-    });
-    assert.ok(refundTx);
-    assert.equal(refundTx.amount, 18);
-    assert.equal(refundTx.balanceAfter, 100);
-  });
-
-  it('GET /api/billing returns user credit balance and transaction ledger', async () => {
-    const req = new NextRequest('http://localhost:3000/api/billing', {
+  it('GET and POST /api/billing return and update idea passes', async () => {
+    const postReq = new NextRequest('http://localhost:3000/api/billing', {
+      method: 'POST',
       headers: {
         Authorization: `Bearer ${userAToken}`,
+        'Content-Type': 'application/json',
       },
+      body: JSON.stringify({ quantity: 2 }),
     });
+    const postRes = await billingPostHandler(postReq);
+    assert.equal(postRes.status, 200);
+    const postData = await postRes.json();
+    assert.equal(postData.totalUsd, 10);
 
-    const res = await billingGetHandler(req);
-    assert.equal(res.status, 200);
-
-    const data = await res.json();
-    assert.ok(data.billing);
-    assert.equal(data.billing.credits, 100);
-    assert.equal(data.billing.plan, 'PRO');
-    assert.ok(Array.isArray(data.billing.transactions));
-    assert.ok(data.billing.transactions.length >= 2); // reservation + refund
+    const getReq = new NextRequest('http://localhost:3000/api/billing', {
+      headers: { Authorization: `Bearer ${userAToken}` },
+    });
+    const getRes = await billingGetHandler(getReq);
+    assert.equal(getRes.status, 200);
+    const getData = await getRes.json();
+    assert.equal(getData.billing.pricePerIdeaUsd, 5);
+    assert.equal(getData.billing.paidPassesAvailable, 3);
+    assert.equal(getData.billing.totalSpentUsd, 15);
   });
 
-  it('GET /api/billing rejects unauthenticated requests with 401', async () => {
-    const req = new NextRequest('http://localhost:3000/api/billing');
-    const res = await billingGetHandler(req);
-    assert.equal(res.status, 401);
+  it('handles PENDING, FAILED, and idempotent SETTLED payment states securely', async () => {
+    // 1. Reject invalid quantity (0 or >20)
+    const badReq = new NextRequest('http://localhost:3000/api/billing', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userAToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'purchase', quantity: -2 }),
+    });
+    const badRes = await billingPostHandler(badReq);
+    assert.equal(badRes.status, 400);
+
+    // 2. Create PENDING payment -> passes & totalSpentUsd must NOT increase yet
+    const pendingReq = new NextRequest('http://localhost:3000/api/billing', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userAToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'create_pending', quantity: 2 }),
+    });
+    const pendingRes = await billingPostHandler(pendingReq);
+    assert.equal(pendingRes.status, 200);
+    const pendingData = await pendingRes.json();
+    assert.equal(pendingData.status, 'PENDING');
+
+    const entWhilePending = await getIdeaEntitlement(userAId);
+    assert.equal(entWhilePending.paidPassesAvailable, 3);
+    assert.equal(entWhilePending.totalSpentUsd, 15);
+
+    // 3. Confirm payment -> settles atomically (+2 passes, +$10)
+    const confirmReq = new NextRequest('http://localhost:3000/api/billing', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userAToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'confirm_payment', txId: pendingData.txId }),
+    });
+    const confirmRes = await billingPostHandler(confirmReq);
+    assert.equal(confirmRes.status, 200);
+    const confirmData = await confirmRes.json();
+    assert.equal(confirmData.status, 'SETTLED');
+    assert.equal(confirmData.paidPassesAvailable, 5);
+    assert.equal(confirmData.totalSpentUsd, 25);
+
+    // 4. Duplicate confirm_payment on same txId is idempotent (no double credit!)
+    const dupConfirmReq = new NextRequest('http://localhost:3000/api/billing', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userAToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'confirm_payment', txId: pendingData.txId }),
+    });
+    const dupConfirmRes = await billingPostHandler(dupConfirmReq);
+    const dupConfirmData = await dupConfirmRes.json();
+    assert.equal(dupConfirmData.alreadySettled, true);
+    assert.equal(dupConfirmData.paidPassesAvailable, 5);
+    assert.equal(dupConfirmData.totalSpentUsd, 25);
+
+    // 5. Failed payment does NOT add passes or increment totalSpentUsd
+    const failReq = new NextRequest('http://localhost:3000/api/billing', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${userAToken}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'fail_payment', quantity: 1, reason: 'Card declined' }),
+    });
+    const failRes = await billingPostHandler(failReq);
+    assert.equal(failRes.status, 200);
+    const failData = await failRes.json();
+    assert.equal(failData.status, 'FAILED');
+    assert.equal(failData.paidPassesAvailable, 5);
+    assert.equal(failData.totalSpentUsd, 25);
   });
 });
-

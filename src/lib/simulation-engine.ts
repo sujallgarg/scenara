@@ -1,5 +1,6 @@
 import { prisma } from './prisma';
-import { getModel, MODELS, FALLBACK_MODEL, PRICING, RATE_LIMITS, withRetry, RateLimiter, hasLlmApiKey } from './gemini';
+import { getModel, MODELS, FALLBACK_MODEL, PRICING, RATE_LIMITS, withRetry, RateLimiter, hasLlmApiKey, runWithUserLlm } from './gemini';
+import { getUserLlmConfig } from './user-llm';
 import {
   AgentResponse,
   AgentResponseSchema,
@@ -17,7 +18,7 @@ import { generateIntelligenceReport } from './analytics-engine';
 
 const rateLimiter = new RateLimiter(
   RATE_LIMITS.RPM,
-  200,
+  50,
   process.env.DISTRIBUTED_RATE_LIMIT === 'true'
 );
 
@@ -113,25 +114,32 @@ Relationship with ${recipient.name}:
 ${interaction.previousArgument ? `Previous Argument Addressed to You: "${interaction.previousArgument}"` : ''}
 
 INSTRUCTIONS:
-1. Speak strictly in your synthetic persona's voice, reflecting your background, role, and beliefs.
-2. In ${interaction.dialogueAct} mode:
-   - If DISAGREEMENT or DEBATE: Present clear, respectful counterarguments or objections.
-   - If AGREEMENT: Validate points and offer collaborative support.
-   - If QUESTIONING: Interrogate practical assumptions or risks.
-   - If EVIDENCE_SHARING: Provide realistic domain evidence or arguments.
-   - If PUBLIC_BROADCAST: Make an authoritative or persuasive public statement.
-   - If INTERNAL_DELIBERATION: Reflect honestly on the trade-offs.
-3. Decision Rationale: Provide a concise 1-2 sentence explanation of why you took this stance.
-4. STRICT PROHIBITION: Do NOT include any hidden chain-of-thought, reasoning steps, internal monologue, or meta-commentary. Output ONLY valid JSON matching the schema below.
+1. Speak strictly in your synthetic persona's voice, reflecting your background, financial constraints, role, and beliefs.
+2. Independent Critical Reasoning:
+   - Do NOT agree with the idea or other agents just to be polite.
+   - You may disagree with the founder's premise, challenge other agents' assumptions, express conditional support/uncertainty, or oppose strongly where justified.
+   - You may also revise or contradict your own earlier argument if new evidence in the discussion warrants it; otherwise hold your ground (do NOT force opinionShifted: true).
+3. In ${interaction.dialogueAct} mode:
+   - If DISAGREEMENT or DEBATE: Present clear, evidence-based counterarguments or challenge weak assumptions.
+   - If AGREEMENT: Validate specific points while noting any remaining conditions or caveats.
+   - If QUESTIONING: Interrogate practical, pricing, trust, or feasibility assumptions.
+   - If EVIDENCE_SHARING: Provide realistic domain evidence or substitute comparisons.
+   - If PUBLIC_BROADCAST: Make a grounded public statement reflecting your stance.
+   - If INTERNAL_DELIBERATION: Weigh trade-offs honestly, including willingness to pay or adopt.
+4. Concise & High-Signal Output:
+   - Keep every field brief, concrete, and focused only on what matters (no filler, no greetings/pleasantries, no repeating the scenario).
+   - "message" must be 25-70 words (2-3 crisp sentences max).
+5. Decision Rationale: Provide a concise 1-sentence explanation of why you took this stance.
+6. STRICT PROHIBITION: Do NOT include any hidden chain-of-thought, reasoning steps, internal monologue, or meta-commentary. Output ONLY valid JSON matching the schema below.
 
 JSON SCHEMA REQUIREMENT:
 {
-  "message": "Direct spoken message or reflection (50-300 words)",
+  "message": "Concise, direct message (25-70 words, 2-3 sentences max, no filler)",
   "stance": "SUPPORTIVE" | "LEANING_SUPPORTIVE" | "NEUTRAL" | "LEANING_OPPOSED" | "OPPOSED",
   "sentiment": number (-1.0 to 1.0),
-  "supportingArgument": "Primary argument or claim (1-2 sentences)",
-  "evidenceOrObjection": "Specific reason, objection, or factual claim (1-2 sentences)",
-  "decisionRationale": "Concise 1-2 sentence justification for your decision",
+  "supportingArgument": "Core claim in 1 concise sentence",
+  "evidenceOrObjection": "Specific evidence, price/adoption constraint, or objection in 1 concise sentence",
+  "decisionRationale": "1-sentence justification for your stance",
   "opinionShifted": false
 }`;
 }
@@ -247,12 +255,14 @@ export async function executeInteraction(params: {
   const { interaction, simulation, roundId, roundNumber, costTracker, dryRun = false, previousRoundContext } = params;
 
   // 1. Fetch sender and recipient
-  const senderRecord = await prisma.agent.findUnique({ where: { id: interaction.senderId } });
+  // 1. Load sender and recipient from PostgreSQL concurrently
+  const [senderRecord, recipientRecord] = await Promise.all([
+    prisma.agent.findUnique({ where: { id: interaction.senderId } }),
+    interaction.recipientId
+      ? prisma.agent.findUnique({ where: { id: interaction.recipientId } })
+      : Promise.resolve(null),
+  ]);
   if (!senderRecord) throw new Error(`Sender agent ${interaction.senderId} not found`);
-
-  const recipientRecord = interaction.recipientId
-    ? await prisma.agent.findUnique({ where: { id: interaction.recipientId } })
-    : null;
 
   const sender: SchedulerAgent = {
     id: senderRecord.id,
@@ -323,6 +333,8 @@ export async function executeInteraction(params: {
 
   // 4. If dyadic, evaluate belief update for the recipient using Module 3's engine
   let recipientSentimentDelta = 0.0;
+  const postLlmWrites: Promise<unknown>[] = [];
+
   if (recipient) {
     const argumentSalience = Math.min(1.0, 0.40 + (interaction.influenceStrength || 0.5) * 0.40);
     const beliefEval = await evaluateBeliefUpdate({
@@ -340,18 +352,20 @@ export async function executeInteraction(params: {
     recipientSentimentDelta = beliefEval.sentimentDelta;
 
     // Record social memory for recipient
-    await createAgentMemory({
-      simulationId: simulation.id,
-      agentId: recipient.id,
-      roundNumber,
-      category: 'SOCIAL',
-      memoryType: 'INTERACTION',
-      content: `Discussed ${interaction.topic} with ${sender.name}. Argument: "${response.supportingArgument}"`,
-      salience: argumentSalience,
-      topic: interaction.topic,
-      counterpartAgentId: sender.id,
-      sentimentShift: beliefEval.sentimentDelta,
-    });
+    postLlmWrites.push(
+      createAgentMemory({
+        simulationId: simulation.id,
+        agentId: recipient.id,
+        roundNumber,
+        category: 'SOCIAL',
+        memoryType: 'INTERACTION',
+        content: `Discussed ${interaction.topic} with ${sender.name}. Argument: "${response.supportingArgument}"`,
+        salience: argumentSalience,
+        topic: interaction.topic,
+        counterpartAgentId: sender.id,
+        sentimentShift: beliefEval.sentimentDelta,
+      })
+    );
   }
 
   // 5. Record episodic memory for sender & persist sender opinion evolution in Round 2+
@@ -361,30 +375,34 @@ export async function executeInteraction(params: {
     const rawDelta = (response.sentiment - sender.currentSentiment) * damping;
     senderSentimentDelta = Math.round(Math.max(-0.5, Math.min(0.5, rawDelta)) * 100) / 100;
     const nextSenderSentiment = Math.round(Math.max(-1.0, Math.min(1.0, sender.currentSentiment + senderSentimentDelta)) * 100) / 100;
-    await prisma.agent.update({
-      where: { id: sender.id },
-      data: {
-        currentSentiment: nextSenderSentiment,
-        currentStance: response.opinionShifted ? response.stance : sender.currentStance,
-      },
-    });
+    postLlmWrites.push(
+      prisma.agent.update({
+        where: { id: sender.id },
+        data: {
+          currentSentiment: nextSenderSentiment,
+          currentStance: response.opinionShifted ? response.stance : sender.currentStance,
+        },
+      })
+    );
   }
 
-  await createAgentMemory({
-    simulationId: simulation.id,
-    agentId: sender.id,
-    roundNumber,
-    category: 'EPISODIC',
-    memoryType: 'INTERACTION',
-    content: `Round ${roundNumber} (${interaction.topic}): "${response.supportingArgument}"`,
-    salience: 0.55,
-    topic: interaction.topic,
-    counterpartAgentId: recipient?.id,
-    sentimentShift: senderSentimentDelta,
-  });
+  postLlmWrites.push(
+    createAgentMemory({
+      simulationId: simulation.id,
+      agentId: sender.id,
+      roundNumber,
+      category: 'EPISODIC',
+      memoryType: 'INTERACTION',
+      content: `Round ${roundNumber} (${interaction.topic}): "${response.supportingArgument}"`,
+      salience: 0.55,
+      topic: interaction.topic,
+      counterpartAgentId: recipient?.id,
+      sentimentShift: senderSentimentDelta,
+    })
+  );
 
-  // 6. Persist Interaction in PostgreSQL
-  const savedInteraction = await prisma.interaction.create({
+  // 6. Persist memories, sender update, and Interaction concurrently in PostgreSQL
+  const interactionPromise = prisma.interaction.create({
     data: {
       simulationId: simulation.id,
       roundId,
@@ -397,6 +415,11 @@ export async function executeInteraction(params: {
       recipientSentimentDelta,
     },
   });
+
+  const [, savedInteraction] = await Promise.all([
+    Promise.all(postLlmWrites),
+    interactionPromise,
+  ]);
 
   return {
     interaction: savedInteraction,
@@ -652,43 +675,61 @@ export async function executeSimulationRound(params: {
     }
   });
 
-  const rawResults = await runWithConcurrency(tasks, config.concurrencyLimit ?? 5);
+  const concurrencyLimit = config.concurrencyLimit ?? (Number(process.env.SIMULATION_CONCURRENCY) || 10);
+  const rawResults = await runWithConcurrency(tasks, concurrencyLimit);
   if (fatalError) throw fatalError;
   const interactionResults = rawResults.filter((r): r is NonNullable<typeof r> => r !== null);
   if (pendingInteractions.length > 0 && (interactionResults.length === 0 || failedCount > Math.ceil(pendingInteractions.length * 0.3))) {
     throw new Error(`Round ${roundNumber} failed: ${failedCount}/${pendingInteractions.length} agent interactions failed.`);
   }
 
-  // 5. Capture snapshots for all agents at the end of the round
+  // 5. Capture snapshots for all agents at the end of the round (bulk insert when fresh, concurrent upsert on retry)
   const updatedAgents = await prisma.agent.findMany({ where: { simulationId } });
+  const existingSnapshotCount = await prisma.agentSnapshot.count({ where: { roundId: round.id } });
 
-  for (const agent of updatedAgents) {
-    const summary = `Round ${roundNumber} stance: ${agent.currentStance} (sentiment ${agent.currentSentiment.toFixed(2)}).`;
-    const rationale = `Maintains stance aligned with role as ${agent.role} (stubbornness ${agent.stubbornness.toFixed(2)}).`;
-
-    await prisma.agentSnapshot.upsert({
-      where: {
-        roundId_agentId: {
-          roundId: round.id,
-          agentId: agent.id,
-        },
-      },
-      update: {
-        sentimentScore: agent.currentSentiment,
-        opinionSummary: summary,
-        decisionRationale: rationale,
-        stateMetrics: JSON.stringify({ round: roundNumber, stubbornness: agent.stubbornness }),
-      },
-      create: {
+  if (existingSnapshotCount === 0 && updatedAgents.length > 0) {
+    await prisma.agentSnapshot.createMany({
+      data: updatedAgents.map((agent) => ({
         simulationId,
         roundId: round.id,
         agentId: agent.id,
         sentimentScore: agent.currentSentiment,
-        opinionSummary: summary,
-        decisionRationale: rationale,
+        opinionSummary: `Round ${roundNumber} stance: ${agent.currentStance} (sentiment ${agent.currentSentiment.toFixed(2)}).`,
+        decisionRationale: `Maintains stance aligned with role as ${agent.role} (stubbornness ${agent.stubbornness.toFixed(2)}).`,
         stateMetrics: JSON.stringify({ round: roundNumber, stubbornness: agent.stubbornness }),
-      },
+      })),
+      skipDuplicates: true,
     });
+  } else {
+    await Promise.all(
+      updatedAgents.map((agent) => {
+        const summary = `Round ${roundNumber} stance: ${agent.currentStance} (sentiment ${agent.currentSentiment.toFixed(2)}).`;
+        const rationale = `Maintains stance aligned with role as ${agent.role} (stubbornness ${agent.stubbornness.toFixed(2)}).`;
+        return prisma.agentSnapshot.upsert({
+          where: {
+            roundId_agentId: {
+              roundId: round.id,
+              agentId: agent.id,
+            },
+          },
+          update: {
+            sentimentScore: agent.currentSentiment,
+            opinionSummary: summary,
+            decisionRationale: rationale,
+            stateMetrics: JSON.stringify({ round: roundNumber, stubbornness: agent.stubbornness }),
+          },
+          create: {
+            simulationId,
+            roundId: round.id,
+            agentId: agent.id,
+            sentimentScore: agent.currentSentiment,
+            opinionSummary: summary,
+            decisionRationale: rationale,
+            stateMetrics: JSON.stringify({ round: roundNumber, stubbornness: agent.stubbornness }),
+          },
+        });
+      })
+    );
   }
 
   // 6. Complete the round
@@ -726,24 +767,32 @@ export async function runSimulationOrchestrator(
 }> {
   const { simulationId } = config;
 
-  const hasGeminiKey = hasLlmApiKey();
-  if (!config.dryRun && !hasGeminiKey) {
-    throw new Error(
-      'GROQ_API_KEY is required for live AI simulation. Procedural fallback is strictly prohibited in production mode. Pass dryRun: true only in explicit deterministic test environments.'
-    );
-  }
-
-  // 1. Fetch simulation
+  // 1. Fetch simulation and user's custom LLM preference (if enabled & verified)
   const simulation = await prisma.simulation.findUnique({
     where: { id: simulationId },
     include: { agents: true, relationships: true },
   });
   if (!simulation) throw new Error(`Simulation ${simulationId} not found`);
 
-  // Enforce pre-launch hard limits in production execution
-  if (!config.dryRun && (simulation.agentCount > 30 || simulation.totalRounds > 3)) {
+  const userLlm = await getUserLlmConfig(simulation.userId);
+  const activeUserLlm = userLlm?.enabled && userLlm.verified ? userLlm : null;
+
+  return runWithUserLlm(activeUserLlm, async () => {
+    const hasGeminiKey = hasLlmApiKey();
+    if (!config.dryRun && !hasGeminiKey) {
+      throw new Error(
+        'An LLM provider is required for live AI simulation. Configure your own LLM in Settings or set GROQ_API_KEY on the server.'
+      );
+    }
+
+  // Enforce Beta (15 agents, 2 rounds) vs Custom User LLM (100 agents, 3 rounds) limits
+  const maxAllowedAgents = activeUserLlm ? 100 : 15;
+  const maxAllowedRounds = activeUserLlm ? 3 : 2;
+  if (!config.dryRun && (simulation.agentCount > maxAllowedAgents || simulation.totalRounds > maxAllowedRounds)) {
     throw new Error(
-      `Pre-launch limit exceeded: received ${simulation.agentCount} agents and ${simulation.totalRounds} rounds (maximum allowed: 30 agents, 3 rounds).`
+      activeUserLlm
+        ? `Custom LLM limit exceeded: received ${simulation.agentCount} agents and ${simulation.totalRounds} rounds (maximum allowed: 100 agents, 3 rounds).`
+        : `Beta limit exceeded: received ${simulation.agentCount} agents and ${simulation.totalRounds} rounds (maximum allowed in Beta: 15 agents, 2 rounds). Connect your own LLM in Settings to unlock up to 100 agents and 3 rounds.`
     );
   }
 
@@ -853,6 +902,7 @@ export async function runSimulationOrchestrator(
     costTracker,
     analytics: analyticsHistory,
   };
+  });
 }
 
 /**

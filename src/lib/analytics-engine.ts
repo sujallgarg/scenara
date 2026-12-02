@@ -1,5 +1,6 @@
 import { prisma } from './prisma';
-import { getModel, MODELS, FALLBACK_MODEL, withRetry, hasLlmApiKey } from './gemini';
+import { getModel, MODELS, FALLBACK_MODEL, withRetry, hasLlmApiKey, getActiveUserLlm, runWithUserLlm } from './gemini';
+import { getUserLlmConfig } from './user-llm';
 import {
   FrictionCategory,
   FrictionPoint,
@@ -91,8 +92,34 @@ export function computeConsensusScore(
   return Math.round(Math.max(0.0, Math.min(1.0, dispersionPenalty * factionPenalty)) * 100) / 100;
 }
 
+export function sentimentToStanceCategory(sentiment: number): 'SUPPORTIVE' | 'NEUTRAL' | 'OPPOSED' {
+  if (sentiment >= 0.20) return 'SUPPORTIVE';
+  if (sentiment <= -0.20) return 'OPPOSED';
+  return 'NEUTRAL';
+}
+
+/**
+ * Extracts a complete quote without cutting off mid-sentence.
+ * Takes the primary spoken message (before [Argument]/[Evidence] tags) and,
+ * if longer than maxChars, trims cleanly at the last sentence boundary.
+ */
+export function extractCompleteQuote(rawContent: string, maxChars: number = 400): string {
+  const primary = (rawContent || '').split(/\n\s*\n/)[0].replace(/\s+/g, ' ').trim();
+  if (!primary) return '';
+  if (primary.length <= maxChars) return primary;
+
+  const slice = primary.slice(0, maxChars);
+  const lastSentenceEnd = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (lastSentenceEnd >= 40) {
+    return slice.slice(0, lastSentenceEnd + 1).trim();
+  }
+  const lastWordBoundary = slice.lastIndexOf(' ');
+  return `${(lastWordBoundary > 40 ? slice.slice(0, lastWordBoundary) : slice).trim()}... [excerpt]`;
+}
+
 /**
  * Evaluates individual agent sentiment trajectories, mind changers, and persuasion resisters.
+ * Never counts zero/negligible sentiment delta (< 0.05) as an opinion change.
  */
 export function analyzeOpinionEvolution(
   agents: Array<{
@@ -118,10 +145,13 @@ export function analyzeOpinionEvolution(
   }>
 ): {
   mindChangers: OpinionShift[];
+  withinStanceSentimentShifts: OpinionShift[];
+  unchangedCount: number;
   persuasionResisters: PersuasionResister[];
   mostInfluentialInteractions: PrecedingInteraction[];
 } {
   const mindChangers: OpinionShift[] = [];
+  const withinStanceSentimentShifts: OpinionShift[] = [];
   const persuasionResisters: PersuasionResister[] = [];
 
   // Group incoming interactions by recipientId
@@ -136,16 +166,13 @@ export function analyzeOpinionEvolution(
 
   for (const agent of agents) {
     const delta = Math.round((agent.currentSentiment - agent.baselineSentiment) * 100) / 100;
-    const initialStance =
-      agent.baselineSentiment >= 0.20
-        ? 'SUPPORTIVE'
-        : agent.baselineSentiment <= -0.20
-        ? 'OPPOSED'
-        : 'NEUTRAL';
-    const finalStance = agent.currentStance;
+    const initialStance = sentimentToStanceCategory(agent.baselineSentiment);
+    const finalStance = sentimentToStanceCategory(agent.currentSentiment);
     const shiftedCategory = initialStance !== finalStance;
 
     const incoming = interactionsByRecipient.get(agent.id) || [];
+    const acceptedCount = incoming.filter((i) => Math.abs(i.recipientSentimentDelta) >= 0.05).length;
+    const rejectedCount = incoming.length - acceptedCount;
 
     // Preceding interactions that directly contributed to this agent's change
     const preceding: PrecedingInteraction[] = incoming
@@ -158,11 +185,19 @@ export function analyzeOpinionEvolution(
         senderName: i.sender.name,
         senderRole: i.sender.role,
         dialogueAct: i.interactionType,
-        argumentSnippet: i.content.slice(0, 160).replace(/\n/g, ' '),
+        argumentSnippet: extractCompleteQuote(i.content, 400),
         sentimentShiftInduced: i.recipientSentimentDelta,
       }));
 
-    if (shiftedCategory || Math.abs(delta) >= 0.30) {
+    // Strict Mind Changer rule: core stance category MUST change (e.g. SUPPORTIVE -> OPPOSED),
+    // and sentiment delta must be non-trivial (>= 0.05).
+    if (shiftedCategory && Math.abs(delta) >= 0.05) {
+      const direction = delta > 0 ? 'more supportive' : 'more opposed';
+      const changeExplanation =
+        preceding.length > 0
+          ? `Core stance changed ${initialStance} -> ${finalStance} (${delta > 0 ? '+' : ''}${delta.toFixed(2)}, ${direction}) after ${preceding.length} influential peer interaction(s).`
+          : `Core stance changed ${initialStance} -> ${finalStance} (${delta > 0 ? '+' : ''}${delta.toFixed(2)}, ${direction}) during deliberation.`;
+
       mindChangers.push({
         agentId: agent.id,
         agentName: agent.name,
@@ -171,14 +206,37 @@ export function analyzeOpinionEvolution(
         initialSentiment: agent.baselineSentiment,
         finalSentiment: agent.currentSentiment,
         delta,
-        shiftedCategory,
+        shiftedCategory: true,
         fromStance: initialStance,
         toStance: finalStance,
+        argumentsEncounteredCount: incoming.length,
+        argumentsAcceptedCount: acceptedCount,
+        argumentsRejectedCount: rejectedCount,
+        changeExplanation,
+        precedingInteractions: preceding,
+      });
+    } else if (!shiftedCategory && Math.abs(delta) >= 0.25) {
+      // Track within-stance sentiment intensification separately without inflating mindChangers
+      withinStanceSentimentShifts.push({
+        agentId: agent.id,
+        agentName: agent.name,
+        role: agent.role,
+        archetype: agent.archetype,
+        initialSentiment: agent.baselineSentiment,
+        finalSentiment: agent.currentSentiment,
+        delta,
+        shiftedCategory: false,
+        fromStance: initialStance,
+        toStance: finalStance,
+        argumentsEncounteredCount: incoming.length,
+        argumentsAcceptedCount: acceptedCount,
+        argumentsRejectedCount: rejectedCount,
+        changeExplanation: `Sentiment intensified within ${initialStance} (${delta > 0 ? '+' : ''}${delta.toFixed(2)}) without changing core stance.`,
         precedingInteractions: preceding,
       });
     }
 
-    // Persuasion Resisters: faced multiple debates/disagreements but held ground
+    // Persuasion Resisters: faced debates/disagreements but held ground
     const challengesCount = incoming.filter(
       (i) => i.interactionType === 'DEBATE' || i.interactionType === 'DISAGREEMENT'
     ).length;
@@ -192,7 +250,7 @@ export function analyzeOpinionEvolution(
         stubbornness: agent.stubbornness,
         finalSentiment: agent.currentSentiment,
         challengesFaced: challengesCount,
-        rationale: `Maintained position despite ${challengesCount} challenges due to high stubbornness (${agent.stubbornness.toFixed(2)}).`,
+        rationale: `Unchanged (${delta >= 0 ? '+' : ''}${delta.toFixed(2)}) despite ${challengesCount} challenge(s) due to high stubbornness (${agent.stubbornness.toFixed(2)}).`,
       });
     }
   }
@@ -213,7 +271,14 @@ export function analyzeOpinionEvolution(
       sentimentShiftInduced: i.recipientSentimentDelta,
     }));
 
-  return { mindChangers, persuasionResisters, mostInfluentialInteractions };
+  const unchangedCount = Math.max(0, agents.length - mindChangers.length);
+  return {
+    mindChangers,
+    withinStanceSentimentShifts,
+    unchangedCount,
+    persuasionResisters,
+    mostInfluentialInteractions,
+  };
 }
 
 /**
@@ -242,36 +307,45 @@ export function extractFrictionPoints(
     {
       occurrences: number;
       affectedAgents: Set<string>;
-      quotes: Array<{ agentName: string; role: string; quote: string; roundNumber: number; interactionId: string }>;
+      matchedInteractions: Array<{
+        id: string;
+        roundNumber: number;
+        agentName: string;
+        role: string;
+        quote: string;
+      }>;
     }
   >();
 
   for (const cat of Object.keys(categoryKeywords) as FrictionCategory[]) {
-    buckets.set(cat, { occurrences: 0, affectedAgents: new Set(), quotes: [] });
+    buckets.set(cat, { occurrences: 0, affectedAgents: new Set(), matchedInteractions: [] });
   }
+
+  const interactionMatchedCategories = new Map<string, FrictionCategory[]>();
 
   for (const inter of interactions) {
     const text = `${inter.content} ${inter.decisionRationale}`.toLowerCase();
+    const matchedCats: FrictionCategory[] = [];
 
     for (const [cat, keywords] of Object.entries(categoryKeywords) as [FrictionCategory, string[]][]) {
       const matched = keywords.some((kw) => text.includes(kw));
       if (matched) {
+        matchedCats.push(cat);
         const bucket = buckets.get(cat)!;
         bucket.occurrences++;
         bucket.affectedAgents.add(inter.sender.name);
-
-        if (bucket.quotes.length < 3) {
-          // Extract a concise quote
-          const snippet = inter.content.split('\n')[0].slice(0, 150);
-          bucket.quotes.push({
-            agentName: inter.sender.name,
-            role: inter.sender.role,
-            quote: snippet,
-            roundNumber: inter.round.roundNumber,
-            interactionId: inter.id,
-          });
-        }
+        bucket.matchedInteractions.push({
+          id: inter.id,
+          roundNumber: inter.round.roundNumber,
+          agentName: inter.sender.name,
+          role: inter.sender.role,
+          quote: extractCompleteQuote(inter.content, 400),
+        });
       }
+    }
+
+    if (matchedCats.length > 0) {
+      interactionMatchedCategories.set(inter.id, matchedCats);
     }
   }
 
@@ -283,10 +357,44 @@ export function extractFrictionPoints(
     TRUST_AND_TRANSPARENCY: { title: 'Institutional Trust and Accountability Deficits', topic: 'institutional_trust' },
   };
 
+  // Process largest categories first so independent observations are claimed without cross-category duplication
+  const sortedBuckets = Array.from(buckets.entries())
+    .filter(([, data]) => data.occurrences > 0)
+    .sort((a, b) => b[1].occurrences - a[1].occurrences);
+
+  const claimedPrimaryInteractionIds = new Set<string>();
+  const quotedInteractionIds = new Set<string>();
   const frictionPoints: FrictionPoint[] = [];
 
-  for (const [cat, data] of buckets.entries()) {
-    if (data.occurrences === 0) continue;
+  for (const [cat, data] of sortedBuckets) {
+    const independentInteractions = data.matchedInteractions.filter(
+      (m) => !claimedPrimaryInteractionIds.has(m.id)
+    );
+    for (const m of independentInteractions) {
+      claimedPrimaryInteractionIds.add(m.id);
+    }
+
+    // Prefer quotes from interactions not yet quoted in another category; only reuse multi-category quotes if needed
+    const unquoted = data.matchedInteractions.filter((m) => !quotedInteractionIds.has(m.id));
+    const alreadyQuoted = data.matchedInteractions.filter((m) => quotedInteractionIds.has(m.id));
+    const selected = [...unquoted, ...alreadyQuoted].slice(0, 3);
+
+    const sampleQuotes = selected.map((m) => {
+      const otherCats = (interactionMatchedCategories.get(m.id) || [])
+        .filter((c) => c !== cat)
+        .map((c) => categoryTitles[c].title);
+      const isOverlap = quotedInteractionIds.has(m.id) || otherCats.length > 0;
+      quotedInteractionIds.add(m.id);
+      return {
+        agentName: m.agentName,
+        role: m.role,
+        quote: m.quote,
+        roundNumber: m.roundNumber,
+        interactionId: m.id,
+        isMultiCategoryOverlap: isOverlap,
+        alsoCitedInCategories: otherCats.length > 0 ? otherCats : undefined,
+      };
+    });
 
     const severity =
       data.occurrences >= 10 || data.affectedAgents.size >= 8
@@ -304,12 +412,13 @@ export function extractFrictionPoints(
       title: categoryTitles[cat].title,
       severity,
       occurrencesCount: data.occurrences,
+      independentOccurrencesCount: independentInteractions.length,
       affectedAgentsCount: data.affectedAgents.size,
-      sampleQuotes: data.quotes,
+      sampleQuotes,
     });
   }
 
-  return frictionPoints.sort((a, b) => b.occurrencesCount - a.occurrencesCount);
+  return frictionPoints;
 }
 
 /**
@@ -370,7 +479,7 @@ export function rankInfluencerIntelligence(
       const curr = persuasiveImpactMap.get(inter.senderId) || { totalShift: 0, shiftsCount: 0 };
       curr.totalShift += delta;
       curr.shiftsCount += 1;
-      if (!curr.topArgument) curr.topArgument = inter.content.slice(0, 120);
+      if (!curr.topArgument) curr.topArgument = extractCompleteQuote(inter.content, 350);
       persuasiveImpactMap.set(inter.senderId, curr);
     }
   }
@@ -432,9 +541,34 @@ export function analyzeCommunities(
     bucket.archetypes.push(agent.archetype);
   }
 
+  let clusterType: 'NETWORK_COMMUNITY' | 'OPINION_CLUSTER' = 'NETWORK_COMMUNITY';
+
+  // If graph label propagation collapsed all >= 6 agents into a single social community despite diverse stances,
+  // fall back to ideological opinion clusters so opposing factions are explicitly surfaced.
+  if (commMap.size <= 1 && agents.length >= 6) {
+    const stanceBuckets = new Map<number, { sentiments: number[]; archetypes: string[] }>();
+    for (const agent of agents) {
+      const cat = sentimentToStanceCategory(agent.currentSentiment);
+      const bucketId = cat === 'SUPPORTIVE' ? 0 : cat === 'NEUTRAL' ? 1 : 2;
+      if (!stanceBuckets.has(bucketId)) {
+        stanceBuckets.set(bucketId, { sentiments: [], archetypes: [] });
+      }
+      const b = stanceBuckets.get(bucketId)!;
+      b.sentiments.push(agent.currentSentiment);
+      b.archetypes.push(agent.archetype);
+    }
+    if (stanceBuckets.size > 1) {
+      clusterType = 'OPINION_CLUSTER';
+      commMap.clear();
+      for (const [k, v] of stanceBuckets.entries()) {
+        commMap.set(k, v);
+      }
+    }
+  }
+
   const results: CommunityPolarization[] = [];
 
-  for (const [cId, data] of commMap.entries()) {
+  for (const [, data] of commMap.entries()) {
     const n = data.sentiments.length;
     if (n === 0) continue;
 
@@ -448,21 +582,54 @@ export function analyzeCommunities(
     for (const arch of data.archetypes) {
       counts.set(arch, (counts.get(arch) || 0) + 1);
     }
-    const dominant = Array.from(counts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || 'PRAGMATIST';
+    const sortedArchetypes = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+    const dominant = sortedArchetypes[0]?.[0] || 'PRAGMATIST';
 
     const ideologicalStance = avg >= 0.20 ? 'SUPPORTIVE' : avg <= -0.20 ? 'OPPOSED' : 'NEUTRAL_OR_SPLIT';
+    const clusterName = `${ideologicalStance === 'SUPPORTIVE' ? 'Pro-Adoption' : ideologicalStance === 'OPPOSED' ? 'Skeptical / Opposed' : 'Pragmatic / Undecided'} (${dominant.replace(/_/g, ' ')})`;
+
+    const sharedPriorities = sortedArchetypes
+      .slice(0, 3)
+      .map(([arch, count]) => `${arch.replace(/_/g, ' ')} (${count} member${count > 1 ? 's' : ''})`);
+
+    const mainDisagreements =
+      stdDev >= 0.35
+        ? ['Significant internal sentiment dispersion across cluster members.']
+        : ['Low internal dispersion; cluster members hold closely aligned sentiment.'];
 
     results.push({
-      communityId: cId,
+      communityId: 0, // Assigned sequentially after sorting
+      clusterType,
+      clusterName,
       memberCount: n,
       dominantArchetype: dominant,
       averageSentiment: Math.round(avg * 100) / 100,
       internalConsensus: Math.round(internalConsensus * 100) / 100,
+      internalConsensusFormula: '1 - stdDev(memberSentiments) on [-1, +1]',
       ideologicalStance,
+      sharedPriorities,
+      mainDisagreements,
     });
   }
 
-  return results.sort((a, b) => b.memberCount - a.memberCount);
+  // Sort by size and assign sequential communityIds (0, 1, 2, ...) with zero gaps
+  const sorted = results
+    .sort((a, b) => b.memberCount - a.memberCount)
+    .map((cluster, idx) => ({ ...cluster, communityId: idx }));
+
+  if (sorted.length > 1) {
+    for (const cluster of sorted) {
+      cluster.interClusterRelationships = sorted
+        .filter((other) => other.communityId !== cluster.communityId)
+        .map((other) => {
+          const gap = Math.abs(cluster.averageSentiment - other.averageSentiment);
+          const relation = gap >= 0.60 ? 'Opposing faction' : gap >= 0.25 ? 'Divergent priorities' : 'Closely aligned';
+          return `${other.clusterName || `Cluster ${other.communityId}`}: ${relation} (sentiment gap ${gap.toFixed(2)})`;
+        });
+    }
+  }
+
+  return sorted;
 }
 
 /**
@@ -481,75 +648,91 @@ export function synthesizeOpportunitiesAndRecommendations(
   const opportunitiesAndRisks: OpportunityOrRisk[] = [];
   const strategicRecommendations: StrategicRecommendation[] = [];
 
-  // 1. Friction-based risks
+  // 1. Friction-based risks (strictly traced to actual quotes, rounds, and affected counts)
   for (const fp of frictionPoints.slice(0, 3)) {
+    const sourceRounds = Array.from(new Set(fp.sampleQuotes.map((q) => q.roundNumber))).sort((a, b) => a - b);
+    const relevantProfiles = Array.from(new Set(fp.sampleQuotes.map((q) => `${q.agentName} (${q.role})`)));
     opportunitiesAndRisks.push({
       id: `risk_${fp.category.toLowerCase()}`,
       type: 'RISK',
-      title: `${fp.title}`,
-      description: `Discovered significant resistance across ${fp.affectedAgentsCount} stakeholders regarding ${fp.topic}. Key concerns center around implementation and equity.`,
+      title: fp.title,
+      description: `Observed in ${fp.occurrencesCount} deliberation(s) across ${fp.affectedAgentsCount} distinct agent(s) regarding ${fp.topic.replace(/_/g, ' ')}.`,
       severityOrPotential: fp.severity === 'CRITICAL' ? 'HIGH' : (fp.severity as 'LOW' | 'MEDIUM' | 'HIGH'),
-      impactedSegment: fp.sampleQuotes[0]?.role || 'General Stakeholders',
-      supportingEvidence: fp.sampleQuotes.map((q) => `"${q.quote}" - ${q.agentName} (${q.role})`),
+      confidence: fp.affectedAgentsCount >= 4 ? 'HIGH' : fp.affectedAgentsCount >= 2 ? 'MEDIUM' : 'LOW',
+      affectedAgentsCount: fp.affectedAgentsCount,
+      relevantProfiles,
+      sourceRounds,
+      suggestedResponse: `Recommendation: Address ${fp.title.toLowerCase()} directly before launch and validate with targeted user interviews.`,
+      impactedSegment: fp.sampleQuotes[0]?.role || 'Affected Stakeholders',
+      supportingEvidence: fp.sampleQuotes.map(
+        (q) => `[Round ${q.roundNumber}] "${q.quote}" - ${q.agentName} (${q.role})`
+      ),
     });
   }
 
-  // 2. Opportunities from mind changers or positive consensus
+  // 2. Evidence-based opportunities (only when supported by actual mind changers or supportive agents)
   if (mindChangers.length > 0) {
-    const topShift = mindChangers[0];
+    const positiveChangers = mindChangers.filter((m) => m.delta > 0);
+    const topShift = positiveChangers[0] || mindChangers[0];
     opportunitiesAndRisks.push({
       id: 'opp_persuasive_compromise',
       type: 'OPPORTUNITY',
-      title: 'Consensus Building via Targeted Exemptions',
-      description: `Analysis revealed that stakeholders like ${topShift.role} shifted stance (+${topShift.delta.toFixed(2)}) when provided concrete pragmatic guarantees.`,
-      severityOrPotential: 'HIGH',
+      title: positiveChangers.length > 0 ? 'Targeted Adoption via Peer Evidence' : 'Stance Sensitivity to Counterarguments',
+      description: `${topShift.agentName} (${topShift.role}) shifted sentiment by ${topShift.delta >= 0 ? '+' : ''}${topShift.delta.toFixed(2)} across deliberation rounds.`,
+      severityOrPotential: Math.abs(topShift.delta) >= 0.4 ? 'HIGH' : 'MEDIUM',
+      confidence: topShift.precedingInteractions.length > 0 ? 'MEDIUM' : 'LOW',
+      affectedAgentsCount: positiveChangers.length > 0 ? positiveChangers.length : mindChangers.length,
+      relevantProfiles: [`${topShift.agentName} (${topShift.role})`],
+      sourceRounds: Array.from(new Set(topShift.precedingInteractions.map((p) => p.roundNumber))),
+      suggestedResponse: 'Recommendation: Highlight the specific arguments that shifted undecided evaluators in onboarding.',
       impactedSegment: topShift.archetype,
-      supportingEvidence: topShift.precedingInteractions.map(
-        (p) => `Persuaded by ${p.senderName} (${p.senderRole}): "${p.argumentSnippet}"`
-      ),
+      supportingEvidence:
+        topShift.precedingInteractions.length > 0
+          ? topShift.precedingInteractions.map(
+              (p) => `[Round ${p.roundNumber}] ${p.senderName} (${p.senderRole}): "${p.argumentSnippet}"`
+            )
+          : [`${topShift.agentName} shifted from ${topShift.fromStance} to ${topShift.toStance} (${topShift.delta.toFixed(2)}).`],
     });
-  } else {
+  } else if (sentiment.supportiveCount > 0) {
     opportunitiesAndRisks.push({
-      id: 'opp_broad_alignment',
+      id: 'opp_core_supporters',
       type: 'OPPORTUNITY',
-      title: 'Leveraging Core Supportive Factions',
-      description: `Identified stable baseline cohort (${sentiment.supportivePct.toFixed(1)}%) that can act as early champions.`,
-      severityOrPotential: 'MEDIUM',
-      impactedSegment: 'Early Adopters',
-      supportingEvidence: [`${sentiment.supportiveCount} stakeholders demonstrated consistent positive sentiment.`],
+      title: 'Core Supportive Segment Identified',
+      description: `${sentiment.supportiveCount} agent(s) (${sentiment.supportivePct.toFixed(1)}%) maintained a supportive stance.`,
+      severityOrPotential: sentiment.supportivePct >= 50 ? 'HIGH' : 'MEDIUM',
+      confidence: sentiment.supportiveCount >= 5 ? 'MEDIUM' : 'LOW',
+      affectedAgentsCount: sentiment.supportiveCount,
+      supportingEvidence: [`${sentiment.supportiveCount} agents finished with sentiment >= 0.20.`],
+      impactedSegment: 'Supportive Segment',
+      suggestedResponse: 'Recommendation: Focus initial pilot outreach on the supportive segment while resolving primary objections.',
     });
   }
 
-  // 3. Strategic recommendations linked to findings
+  // 3. Strategic recommendations (explicitly labeled as recommendations, not proven outcomes)
   if (frictionPoints.length > 0) {
     const primaryFriction = frictionPoints[0];
     strategicRecommendations.push({
       id: 'rec_mitigate_primary_friction',
-      action: `Address ${primaryFriction.title} with transparent phased rollouts`,
-      rationale: `Directly mitigates the most prominent obstacle cited in ${primaryFriction.occurrencesCount} separate deliberations.`,
-      expectedImpact: 'Reduces opposition threshold by ~30% among skeptical stakeholders.',
-      targetAudience: primaryFriction.sampleQuotes[0]?.role || 'Industry Partners',
+      action: `Recommendation: Address ${primaryFriction.title}`,
+      rationale: `Mitigates the top observed friction cited in ${primaryFriction.occurrencesCount} deliberation(s) by ${primaryFriction.affectedAgentsCount} distinct agent(s).`,
+      expectedImpact: 'Hypothesized to reduce key adoption objections (requires real-world validation; not a guaranteed outcome).',
+      targetAudience: primaryFriction.sampleQuotes[0]?.role || 'Primary Stakeholders',
       addressesFrictionId: primaryFriction.id,
       priority: 'HIGH',
     });
   }
 
-  strategicRecommendations.push({
-    id: 'rec_engage_bridge_influencers',
-    action: 'Deploy structured briefings to cross-community bridge leaders',
-    rationale: 'Simulation dynamics prove that bridge nodes accelerate consensus adoption across opposing clusters.',
-    expectedImpact: 'Prevents ideological polarization from hardening into entrenched opposition.',
-    targetAudience: 'Community Representatives and Influencers',
-    priority: 'HIGH',
-  });
+  const conciseTargetSegment =
+    frictionPoints[0]?.sampleQuotes[0]?.role ||
+    (domain && domain.trim().length <= 45 ? `${domain.trim()} buyers` : 'Primary skeptical & undecided buyers');
 
   strategicRecommendations.push({
-    id: 'rec_continuous_feedback_loop',
-    action: 'Establish empirical monitoring metrics for post-launch adjustments',
-    rationale: 'Uncertainty margins indicate edge-case vulnerabilities in peripheral segments.',
-    expectedImpact: 'Ensures long-term policy compliance and early friction detection.',
-    targetAudience: 'Municipal & Regulatory Authorities',
-    priority: 'MEDIUM',
+    id: 'rec_validate_assumptions',
+    action: 'Recommendation: Validate unresolved willingness-to-pay and trust assumptions with live users',
+    rationale: `Simulation surfaced ${frictionPoints.length} friction theme(s) and ${sentiment.opposedCount} opposed agent(s) (${sentiment.opposedPct.toFixed(1)}%).`,
+    expectedImpact: 'Hypothesized to de-risk pricing and positioning before full build.',
+    targetAudience: conciseTargetSegment,
+    priority: sentiment.opposedPct >= 30 ? 'HIGH' : 'MEDIUM',
   });
 
   return { opportunitiesAndRisks, strategicRecommendations };
@@ -663,10 +846,13 @@ export async function generateIntelligenceReport(
     stubbornness: a.stubbornness,
   }));
 
-  const { mindChangers, persuasionResisters, mostInfluentialInteractions } = analyzeOpinionEvolution(
-    agentSummaryList,
-    simulation.interactions
-  );
+  const {
+    mindChangers,
+    withinStanceSentimentShifts,
+    unchangedCount,
+    persuasionResisters,
+    mostInfluentialInteractions,
+  } = analyzeOpinionEvolution(agentSummaryList, simulation.interactions);
 
   // 5. Friction Points
   const frictionPoints = extractFrictionPoints(simulation.interactions);
@@ -705,50 +891,82 @@ export async function generateIntelligenceReport(
     mindChangers
   );
 
+  const insufficientEvidence = simulation.interactions.length === 0 || totalAgents < 3;
+  const positiveMindChangers = mindChangers.filter((m) => m.delta > 0).length;
+  const negativeMindChangers = mindChangers.filter((m) => m.delta < 0).length;
+
+  const deterministicExecutiveSummary = insufficientEvidence
+    ? `Insufficient deliberation data (${simulation.interactions.length} interactions across ${totalAgents} agents). Run at least one full round with 3+ agents before drawing conclusions.`
+    : `Observed findings across ${simulation.rounds.length} rounds (${totalAgents} agents): ${finalDist.supportivePct.toFixed(1)}% finished supportive (down from ${initialDist.supportivePct.toFixed(1)}%), ${finalDist.neutralPct.toFixed(1)}% neutral, and ${finalDist.opposedPct.toFixed(1)}% opposed (up from ${initialDist.opposedPct.toFixed(1)}%). Average sentiment moved from ${initialDist.averageSentiment.toFixed(2)} to ${finalDist.averageSentiment.toFixed(2)} (${overallShift > 0 ? '+' : ''}${overallShift.toFixed(2)}), consensus moved from ${initialConsensus.toFixed(2)} to ${finalConsensus.toFixed(2)} (${consensusDelta > 0 ? '+' : ''}${consensusDelta.toFixed(2)}), and polarization moved from ${initialDist.polarizationIndex.toFixed(2)} to ${finalDist.polarizationIndex.toFixed(2)}. ${mindChangers.length} agent(s) changed core stance (${positiveMindChangers} toward support, ${negativeMindChangers} toward opposition) while ${unchangedCount} kept their core stance.`;
+
   // 8. Executive Summary synthesis (Deterministic or Live LLM)
-  let headline = `${simulation.title}: Stakeholder Alignment Report`;
-  let executiveSummary = `Across ${simulation.rounds.length} rounds of simulation with ${totalAgents} synthetic agents, the average sentiment shifted from ${initialDist.averageSentiment.toFixed(2)} to ${finalDist.averageSentiment.toFixed(2)} (delta: ${overallShift > 0 ? '+' : ''}${overallShift.toFixed(2)}). Consensus index concluded at ${finalConsensus.toFixed(2)} with ${finalDist.supportivePct.toFixed(1)}% supportive, ${finalDist.neutralPct.toFixed(1)}% neutral, and ${finalDist.opposedPct.toFixed(1)}% opposed. ${mindChangers.length} stakeholders updated their core stance during deliberations.`;
-  let primaryRecommendation = strategicRecommendations[0]?.action || 'Proceed with phased rollout and targeted stakeholder exemptions.';
-  let confidenceScore = Math.max(0.60, Math.min(0.95, finalConsensus * 0.5 + 0.45));
+  let headline = insufficientEvidence
+    ? `${simulation.title}: Insufficient Simulation Evidence`
+    : overallShift < -0.05 && finalDist.polarizationIndex >= 0.50
+      ? `${simulation.title}: Majority Support Amid Rising Polarization`
+      : `${simulation.title}: Stakeholder Alignment Report`;
+  let executiveSummary = deterministicExecutiveSummary;
+  let primaryRecommendation = strategicRecommendations[0]?.action || 'Recommendation: Validate unresolved assumptions with targeted pilot interviews.';
+  let confidenceScore = insufficientEvidence
+    ? 0
+    : Math.round(Math.max(0.25, Math.min(0.95, finalConsensus * 0.45 + Math.min(1, totalAgents / 30) * 0.3 + Math.min(1, simulation.rounds.length / 3) * 0.2)) * 100) / 100;
 
   const hasApiKey = hasLlmApiKey();
 
-  if (useLiveLlm && hasApiKey) {
+  if (useLiveLlm && hasApiKey && !insufficientEvidence) {
     try {
       const executeAnalysis = async (modelName: string): Promise<string> => {
         const model = getModel(modelName, {
           responseMimeType: 'application/json',
-          temperature: 0.4,
+          temperature: 0.2,
           maxOutputTokens: 600,
         });
         const res = await withRetry(async () => model.generateContent(summaryPrompt), 2, 800);
         return res.response.text().trim();
       };
 
-      const summaryPrompt = `You are Scenara's Intelligence Engine. Generate a concise, high-impact executive summary for this simulation:
+      const summaryPrompt = `You are Scenara's Intelligence Engine. Summarize ONLY the observed facts below—never invent interventions, never force a positive verdict, and never claim skeptics were converted unless Positive Stance Changers > 0.
 Title: ${simulation.title}
 Domain: ${simulation.domain}
-Agents: ${totalAgents}
-Initial Sentiment Avg: ${initialDist.averageSentiment.toFixed(2)} -> Final: ${finalDist.averageSentiment.toFixed(2)}
-Final Distribution: ${finalDist.supportivePct.toFixed(1)}% Supportive, ${finalDist.neutralPct.toFixed(1)}% Neutral, ${finalDist.opposedPct.toFixed(1)}% Opposed
-Consensus Index: ${finalConsensus.toFixed(2)}
+Agents: ${totalAgents}, Rounds: ${simulation.rounds.length}, Interactions: ${simulation.interactions.length}
+Initial -> Final Support: ${initialDist.supportivePct.toFixed(1)}% -> ${finalDist.supportivePct.toFixed(1)}% (Opposed: ${initialDist.opposedPct.toFixed(1)}% -> ${finalDist.opposedPct.toFixed(1)}%)
+Initial -> Final Sentiment Avg: ${initialDist.averageSentiment.toFixed(2)} -> ${finalDist.averageSentiment.toFixed(2)} (Delta: ${overallShift >= 0 ? '+' : ''}${overallShift.toFixed(2)})
+Initial -> Final Consensus: ${initialConsensus.toFixed(2)} -> ${finalConsensus.toFixed(2)} (Delta: ${consensusDelta >= 0 ? '+' : ''}${consensusDelta.toFixed(2)})
+Initial -> Final Polarization: ${initialDist.polarizationIndex.toFixed(2)} -> ${finalDist.polarizationIndex.toFixed(2)}
+Stance Changers: ${mindChangers.length} total (${positiveMindChangers} toward support, ${negativeMindChangers} toward opposition), Unchanged: ${unchangedCount}
 Primary Friction: ${frictionPoints[0]?.title || 'None'}
-Mind Changers Count: ${mindChangers.length}
+
+Rules:
+1. If sentiment declined or polarization increased while support remained high, explicitly explain that tension.
+2. Separate observed findings from recommendations/hypotheses.
+3. Do NOT claim any intervention converted skeptics if Positive Stance Changers == 0.
+4. Do NOT claim consensus solidified if Consensus Delta < 0.
 
 Output valid JSON matching:
 {
-  "headline": "Punchy 6-10 word title",
-  "executiveSummary": "2-3 crisp sentences summarizing outcome and why opinion evolved",
-  "primaryRecommendation": "1 sentence high-impact strategic advice",
-  "confidenceScore": number between 0.6 and 0.95
+  "headline": "Factual 6-10 word title",
+  "executiveSummary": "2-3 crisp sentences strictly grounded in the numbers above",
+  "primaryRecommendation": "1 sentence labeled as a recommended hypothesis to test",
+  "confidenceScore": number between 0.25 and 0.95
 }`;
 
       let rawText: string;
-      try {
-        rawText = await executeAnalysis(MODELS.ANALYSIS);
-      } catch (analysisErr) {
-        console.warn(`[gemini] Analysis model ${MODELS.ANALYSIS} failed (${(analysisErr as Error).message}). Falling back to ${FALLBACK_MODEL}...`);
-        rawText = await executeAnalysis(FALLBACK_MODEL);
+      const runAnalysisWithContext = async () => {
+        try {
+          return await executeAnalysis(MODELS.ANALYSIS);
+        } catch (analysisErr) {
+          console.warn(`[gemini] Analysis model ${MODELS.ANALYSIS} failed (${(analysisErr as Error).message}). Falling back to ${FALLBACK_MODEL}...`);
+          return await executeAnalysis(FALLBACK_MODEL);
+        }
+      };
+
+      const existingLlm = getActiveUserLlm();
+      if (existingLlm) {
+        rawText = await runAnalysisWithContext();
+      } else {
+        const userLlm = await getUserLlmConfig(simulation.userId);
+        const activeUserLlm = userLlm?.enabled && userLlm.verified ? userLlm : null;
+        rawText = await runWithUserLlm(activeUserLlm, runAnalysisWithContext);
       }
 
       if (rawText.startsWith('```json')) {
@@ -768,6 +986,12 @@ Output valid JSON matching:
     }
   }
 
+  const normalizedAgentScale = Math.min(1, totalAgents / 30);
+  const normalizedRoundDepth = Math.min(1, simulation.rounds.length / 3);
+  const confidenceExplanation = insufficientEvidence
+    ? `0% internal simulation confidence due to insufficient deliberation data (${simulation.interactions.length} interactions, ${totalAgents} agents).`
+    : `Internal simulation consistency metric (${(confidenceScore * 100).toFixed(0)}%, bounded [0.25, 0.95]): 45% × Consensus (${finalConsensus.toFixed(2)}) + 30% × Normalized Agent Scale (min(1, ${totalAgents}/30) = ${normalizedAgentScale.toFixed(2)}) + 20% × Normalized Round Depth (min(1, ${simulation.rounds.length}/3) = ${normalizedRoundDepth.toFixed(2)}). Measures internal synthetic deliberation stability only—NOT real-world market validation.`;
+
   // 9. Assemble full report object
   const reportPayload: IntelligenceReport = {
     simulationId,
@@ -784,6 +1008,7 @@ Output valid JSON matching:
       executiveSummary,
       primaryRecommendation,
       confidenceScore,
+      confidenceExplanation,
     },
 
     sentimentAnalytics: {
@@ -805,12 +1030,18 @@ Output valid JSON matching:
           : finalDist.polarizationIndex < initialDist.polarizationIndex - 0.05
           ? 'DECREASING'
           : 'STABLE',
+      clusterDynamicsNote:
+        communityPolarization.length > 1
+          ? `Clusters are ${communityPolarization[0]?.clusterType === 'OPINION_CLUSTER' ? 'ideological opinion clusters (social graph collapsed to 1 component)' : 'social network communities'}. Internal consensus (1 - stdDev) can be high within opposing clusters simultaneously while population-wide polarization (${finalDist.polarizationIndex.toFixed(2)}) remains high.`
+          : 'Single cluster observed across population.',
       communities: communityPolarization,
     },
 
     opinionEvolution: {
       totalMindChangers: mindChangers.length,
+      unchangedCount,
       mindChangers,
+      withinStanceSentimentShifts,
       persuasionResisters,
       mostInfluentialInteractions,
     },
@@ -822,6 +1053,26 @@ Output valid JSON matching:
     opportunitiesAndRisks,
     strategicRecommendations,
 
+    metricDefinitions: buildMetricDefinitions({
+      totalAgents,
+      interactionCount: simulation.interactions.length,
+      finalDist,
+      finalConsensus,
+      convergenceTrend,
+      interactions: simulation.interactions,
+      agents,
+    }),
+
+    marketAnalysis: buildMarketAnalysis({
+      domain: simulation.domain,
+      scenarioPrompt: simulation.scenarioPrompt,
+      finalDist,
+      interactions: simulation.interactions,
+      frictionPoints,
+      communities: communityPolarization,
+      agents,
+    }),
+
     methodologyAndLimitations: {
       syntheticModelVersion: 'Scenara-MultiAgent-v1.4',
       populationModel: 'Heterogeneous-Synthetic-Personas-Demographic-Stratified',
@@ -830,9 +1081,19 @@ Output valid JSON matching:
         'Psychometric resistance thresholds and dialogue acts are stochastic models of human deliberation.',
         'Macro-economic external shocks outside the scenario prompt boundary were held constant.',
       ],
-      uncertaintyStatement: `Findings reflect a confidence score of ${(confidenceScore * 100).toFixed(0)}% based on ${totalAgents} personas across ${simulation.rounds.length} deliberation rounds. Real-world implementation should complement findings with phased pilot testing.`,
+      uncertaintyStatement: insufficientEvidence
+        ? `Insufficient evidence (${simulation.interactions.length} interactions across ${totalAgents} agents).`
+        : `Findings reflect a confidence score of ${(confidenceScore * 100).toFixed(0)}% based on ${totalAgents} personas across ${simulation.rounds.length} deliberation rounds. Recommendations are hypotheses requiring real-world validation.`,
     },
   };
+
+  // Run consistency audit before persisting
+  const auditReport = auditReportConsistency(reportPayload, agents.length, agents);
+  reportPayload.auditReport = auditReport;
+  if (!auditReport.passed && auditReport.warnings.length > 0) {
+    // Replace hallucinated or inconsistent LLM summary with verified deterministic findings
+    reportPayload.summary.executiveSummary = `${deterministicExecutiveSummary} [Audit corrected summary: ${auditReport.warnings.join('; ')}]`;
+  }
 
   // 10. Validate with Zod
   const validatedReport = IntelligenceReportSchema.parse(reportPayload);
@@ -911,4 +1172,548 @@ Output valid JSON matching:
   });
 
   return validatedReport;
+}
+
+export function buildMetricDefinitions(params: {
+  totalAgents: number;
+  interactionCount: number;
+  finalDist: SentimentDistribution;
+  finalConsensus: number;
+  convergenceTrend: 'CONVERGING' | 'POLARIZING' | 'STABLE';
+  interactions: Array<{ content: string; interactionType: string }>;
+  agents: Array<{ currentSentiment: number }>;
+}) {
+  const { totalAgents, interactionCount, finalDist, finalConsensus, convergenceTrend, interactions, agents } = params;
+  const insufficient = interactionCount === 0 || totalAgents < 3;
+
+  const positiveSentimentCount = agents.filter((a) => a.currentSentiment > 0).length;
+  const positiveSentimentPct = totalAgents > 0 ? Math.round((positiveSentimentCount / totalAgents) * 1000) / 10 : 0;
+
+  const agreementCount = interactions.filter((i) => i.interactionType === 'AGREEMENT').length;
+  const agreementPct = interactionCount > 0 ? Math.round((agreementCount / interactionCount) * 1000) / 10 : 0;
+
+  const purchaseKeywords = /\b(buy|purchase|subscribe|sign up|adopt|switch|use it|try it)\b/i;
+  const purchaseMentions = interactions.filter((i) => purchaseKeywords.test(i.content)).length;
+
+  const payKeywords = /\b(pay|price|pricing|cost|\$|subscription|fee|worth|budget|expensive|cheap|afford)\b/i;
+  const payMentions = interactions.filter((i) => payKeywords.test(i.content)).length;
+
+  return [
+    {
+      metric: 'Positive Sentiment',
+      value: insufficient ? 'Insufficient evidence' : `${positiveSentimentPct}% (avg ${finalDist.averageSentiment.toFixed(2)})`,
+      denominator: `${totalAgents} total agents`,
+      scale: '0% to 100% (sentiment > 0.0 on [-1, +1])',
+      formula: 'count(currentSentiment > 0) / totalAgents * 100',
+      insufficientEvidence: insufficient,
+    },
+    {
+      metric: 'Support for the Idea',
+      value: insufficient ? 'Insufficient evidence' : `${finalDist.supportivePct.toFixed(1)}% (${finalDist.supportiveCount}/${totalAgents})`,
+      denominator: `${totalAgents} total agents`,
+      scale: '0% to 100% (sentiment >= +0.20)',
+      formula: 'count(currentSentiment >= 0.20) / totalAgents * 100',
+      insufficientEvidence: insufficient,
+    },
+    {
+      metric: 'Agreement Between Agents',
+      value: interactionCount === 0 ? 'Insufficient evidence' : `${agreementPct}% (${agreementCount}/${interactionCount})`,
+      denominator: `${interactionCount} recorded interactions`,
+      scale: '0% to 100% of peer interactions',
+      formula: 'count(interactionType == AGREEMENT) / totalInteractions * 100',
+      insufficientEvidence: interactionCount === 0,
+    },
+    {
+      metric: 'Willingness to Purchase / Adopt',
+      value: purchaseMentions === 0 ? 'Insufficient evidence' : `${purchaseMentions} purchase-intent signal(s) in ${interactionCount} interactions`,
+      denominator: `${interactionCount} recorded interactions`,
+      scale: 'Observed interaction count (distinct from general interest)',
+      formula: 'count(interactions mentioning purchase/subscribe/adopt intent)',
+      insufficientEvidence: purchaseMentions === 0,
+    },
+    {
+      metric: 'Willingness to Pay',
+      value: payMentions === 0 ? 'Insufficient evidence' : `${payMentions} pricing/budget evaluation(s) in ${interactionCount} interactions`,
+      denominator: `${interactionCount} recorded interactions`,
+      scale: 'Observed pricing/budget evidence count',
+      formula: 'count(interactions discussing price, fee, budget, or willingness to pay)',
+      insufficientEvidence: payMentions === 0,
+    },
+    {
+      metric: 'Consensus',
+      value: insufficient ? 'Insufficient evidence' : finalConsensus.toFixed(2),
+      denominator: `${totalAgents} agents`,
+      scale: '0.00 (fragmented) to 1.00 (unanimous)',
+      formula: 'max(0, 1 - stdDev) * (1 - 1.5 * min(supportivePct, opposedPct) / 100)',
+      insufficientEvidence: insufficient,
+    },
+    {
+      metric: 'Polarization',
+      value: insufficient ? 'Insufficient evidence' : finalDist.polarizationIndex.toFixed(2),
+      denominator: `${totalAgents} agents`,
+      scale: '0.00 (unimodal) to 1.00 (equal opposing factions)',
+      formula: 'min(1, 4 * pSupport * pOppose * (1 - 0.5 * pNeutral))',
+      insufficientEvidence: insufficient,
+    },
+    {
+      metric: 'Opinion Convergence',
+      value: insufficient ? 'Insufficient evidence' : convergenceTrend,
+      denominator: 'Initial vs Final sentiment standard deviation',
+      scale: 'CONVERGING | POLARIZING | STABLE',
+      formula: 'CONVERGING if finalStdDev < initialStdDev - 0.05; POLARIZING if > +0.05; else STABLE',
+      insufficientEvidence: insufficient,
+    },
+  ];
+}
+
+export function buildMarketAnalysis(params: {
+  domain: string;
+  scenarioPrompt?: string;
+  finalDist: SentimentDistribution;
+  interactions: Array<{ content: string; decisionRationale: string }>;
+  frictionPoints: FrictionPoint[];
+  communities: CommunityPolarization[];
+  agents?: Array<{ archetype: string; currentSentiment: number }>;
+}) {
+  const { domain, scenarioPrompt = '', finalDist, interactions, frictionPoints, communities, agents = [] } = params;
+  const corpus = interactions.map((i) => `${i.content} ${i.decisionRationale}`.toLowerCase());
+  const ideaText = `${domain} ${scenarioPrompt}`.toLowerCase();
+
+  const isNetworkingScenario = /\b(network|networking|introduction|intro|matchmaking|instagram|linkedin|founder.*investor|investor.*founder)\b/i.test(
+    ideaText
+  );
+  const isHardwareOrDeviceScenario = /\b(device|hardware|wearable|sleep|dream|sensor|gadget|pod|ring|glasses|smart home|appliance|iot|robot|fulfiller)\b/i.test(
+    ideaText
+  );
+  const isMarketplaceScenario = /\b(marketplace|two-sided|buyers and sellers|commission|booking|gig)\b/i.test(
+    ideaText
+  );
+
+  const countMatches = (re: RegExp) => corpus.filter((t) => re.test(t)).length;
+
+  const mkDim = (dimension: string, count: number, supportedMsg: string) => ({
+    dimension,
+    evidenceCount: count,
+    status: (count >= 3 ? 'EVIDENCE_SUPPORTED' : count >= 1 ? 'MIXED' : 'INSUFFICIENT_EVIDENCE') as
+      | 'EVIDENCE_SUPPORTED'
+      | 'MIXED'
+      | 'INSUFFICIENT_EVIDENCE',
+    assessment: count > 0 ? `${supportedMsg} (${count} interaction reference(s)).` : 'Insufficient evidence in simulation deliberations.',
+  });
+
+  const wtpCount = countMatches(/\b(willing to pay|pay \$?\d+|budget of|worth paying|at \$\d+|price point)\b/);
+  const purchaseIntentCount = countMatches(/\b(would buy|will buy|plan to buy|interested in buying|pre-order|sign up|would adopt|would subscribe|purchase)\b/);
+  const subCount = countMatches(/\b(subscription|monthly|recurring|saas|membership)\b/);
+  const freemiumCount = countMatches(/\b(free|freemium|trial|no cost)\b/);
+  const oneTimeCount = countMatches(/\b(one-time|upfront|hardware|device|unit price|retail|buy once)\b/);
+  const bundleCount = countMatches(/\b(bundle|bundled|package|warranty|device.*service|service.*device)\b/);
+  const premiumCount = countMatches(/\b(premium|pro|tier|upgrade|advanced|concierge|vip|vetted)\b/);
+  const usageCount = countMatches(/\b(usage|pay-per|per-use|commission|fee|transaction)\b/);
+  const totalModelMentions = countMatches(
+    /\b(subscription|monthly|recurring|freemium|one-time|upfront|bundle|premium|tier|usage|pay-per|commission|pricing model|business model)\b/
+  );
+  const actualPaymentCommitments = 0;
+
+  const evidenceBreakdown = {
+    businessModelMentions: totalModelMentions,
+    purchaseIntentSignals: purchaseIntentCount,
+    willingnessToPaySignals: wtpCount,
+    actualPaymentCommitments,
+    note: `Separated evidence across ${interactions.length} interactions: ${totalModelMentions} business-model topic mention(s) (NOT purchase signals), ${purchaseIntentCount} conditional purchase-intent statement(s), ${wtpCount} explicit willingness-to-pay/price-point statement(s), and 0 actual payment commitments (synthetic simulation).`,
+  };
+
+  const supportiveArchetypes = Array.from(
+    new Set(agents.filter((a) => a.currentSentiment >= 0.2).map((a) => a.archetype))
+  ).slice(0, 2);
+  const cautiousArchetypes = Array.from(
+    new Set(agents.filter((a) => a.currentSentiment < 0.2).map((a) => a.archetype))
+  ).slice(0, 2);
+  const earlySegments = supportiveArchetypes.length > 0 ? supportiveArchetypes : ['EARLY_ADOPTER'];
+  const cautiousSegments = cautiousArchetypes.length > 0 ? cautiousArchetypes : ['VALUE_OPTIMIZER', 'SKEPTIC'];
+
+  if (isNetworkingScenario) {
+    const payPerIntroCount = countMatches(/\b(per intro|per introduction|pay-per|outcome|success fee|per match)\b/);
+    const networkingModels = [
+      {
+        model: 'Subscription',
+        viabilityAssessment:
+          subCount > 0
+            ? `Referenced in ${subCount} interaction(s); depends on recurring match quality.`
+            : 'Insufficient direct evidence; recurring fee viability is unverified.',
+        preferredBySegments: earlySegments,
+        keyRisks: 'High churn if introductions are infrequent or cold-start liquidity is low.',
+        evidenceCount: subCount,
+      },
+      {
+        model: 'Freemium',
+        viabilityAssessment:
+          freemiumCount > 0
+            ? `Referenced in ${freemiumCount} interaction(s); lowers initial adoption friction.`
+            : 'Supports top-of-funnel liquidity, but free tier risks spam and low-intent signups.',
+        preferredBySegments: cautiousSegments,
+        keyRisks: 'Free users can flood high-value targets with low-signal intros.',
+        evidenceCount: freemiumCount,
+      },
+      {
+        model: 'Pay-Per-Introduction',
+        viabilityAssessment:
+          payPerIntroCount > 0
+            ? `Referenced in ${payPerIntroCount} interaction(s); aligns cost with verified warm outcomes.`
+            : 'Aligns payment with realized value, though who pays (sender vs receiver) remains unresolved.',
+        preferredBySegments: cautiousSegments,
+        keyRisks: 'Transactional framing can feel awkward in relationship-driven networks.',
+        evidenceCount: payPerIntroCount,
+      },
+      {
+        model: 'Premium / Vetted Networking',
+        viabilityAssessment:
+          premiumCount > 0
+            ? `Referenced in ${premiumCount} interaction(s); appeals to quality-sensitive operators if verification is strict.`
+            : 'Requires strict identity vetting and curated supply before charging premium rates.',
+        preferredBySegments: earlySegments,
+        keyRisks: 'Smaller addressable pool and high vetting/moderation overhead.',
+        evidenceCount: premiumCount,
+      },
+    ];
+
+    return {
+      interestVsPurchaseIntent: `Conceptual support (${finalDist.supportivePct.toFixed(1)}%) and business-model topic mentions (${totalModelMentions}/${interactions.length}) are NOT purchase signals. Conditional purchase intent appeared in ${purchaseIntentCount} interaction(s), explicit willingness-to-pay in ${wtpCount} interaction(s), and actual payment commitments are 0 (synthetic simulation).`,
+      evidenceBreakdown,
+      dimensions: [
+        mkDim('1. Network Cold-Start Problem', countMatches(/\b(cold start|chicken|egg|empty|initial users|early density)\b/), 'Agents examined early network density and cold-start risk'),
+        mkDim('2. User Trust & Identity Verification', countMatches(/\b(trust|verify|verification|credential|authentic|identity)\b/), 'Agents raised identity verification and credibility requirements'),
+        mkDim('3. Investor Willingness to Receive Intros', countMatches(/\b(investor|vc|angel|inbound|pitch|warm intro)\b/), 'Agents evaluated investor receptivity and inbound filtering'),
+        mkDim('4. Match Quality & Relevance', countMatches(/\b(match|relevant|relevance|quality|curat|noise|signal)\b/), 'Agents debated signal-to-noise ratio and match relevance'),
+        mkDim('5. User Retention & Repeat Usage', countMatches(/\b(retain|retention|repeat|churn|habit|long-term)\b/), 'Agents questioned repeat usage after initial connections'),
+        mkDim('6. Willingness to Pay', wtpCount, 'Agents evaluated actual payment commitment'),
+        mkDim('7. Who Pays for an Introduction', countMatches(/\b(who pays|sender|founder pays|two-sided|charge)\b/), 'Agents discussed which side of the network should pay'),
+        mkDim('8. Competing Alternatives (LinkedIn & Founder Communities)', countMatches(/\b(linkedin|community|communities|twitter|x\.com|slack|whatsapp|alternative)\b/), 'Agents compared against LinkedIn and existing communities'),
+        mkDim('9. Instagram API Limitations & Platform Dependency', countMatches(/\b(instagram|meta|api|dm|platform|scrape|policy|rate limit)\b/), 'Agents raised Instagram platform/API dependency risks'),
+        mkDim('10. Privacy, Consent & Unwanted Introductions', countMatches(/\b(privacy|consent|opt-in|unwanted|permission|data)\b/), 'Agents flagged consent and unwanted outreach concerns'),
+        mkDim('11. Spam, Fake Profiles & Abuse', countMatches(/\b(spam|fake|bot|abuse|scam|noise)\b/), 'Agents warned about spam, fake profiles, and abuse vectors'),
+        mkDim('12. Network Liquidity & Match Probability', countMatches(/\b(liquid|liquidity|pool|density|critical mass|probability)\b/), 'Agents assessed liquidity and match probability'),
+      ],
+      businessModelComparison: networkingModels,
+    };
+  }
+
+  const businessModelComparison = isHardwareOrDeviceScenario
+    ? [
+        {
+          model: 'One-Time Hardware Purchase',
+          viabilityAssessment:
+            oneTimeCount > 0
+              ? `Mentioned in ${oneTimeCount} interaction(s); buyers prefer owning the device without forced recurring fees.`
+              : 'No explicit hardware price-point validation recorded; upfront cost sensitivity should be tested.',
+          preferredBySegments: cautiousSegments,
+          keyRisks: 'Upfront hardware price barrier and thinner ongoing software margin.',
+          evidenceCount: oneTimeCount,
+        },
+        {
+          model: 'Hardware + Optional AI Subscription',
+          viabilityAssessment:
+            subCount > 0
+              ? `Mentioned in ${subCount} interaction(s); recurring AI fees face resistance unless ongoing personalization value is clear.`
+              : 'Insufficient evidence that buyers will accept a recurring fee on top of device purchase.',
+          preferredBySegments: earlySegments,
+          keyRisks: 'Subscription fatigue if core hardware works poorly without the paid AI tier.',
+          evidenceCount: subCount,
+        },
+        {
+          model: 'Premium AI Feature Tier',
+          viabilityAssessment:
+            premiumCount > 0
+              ? `Mentioned in ${premiumCount} interaction(s); separating advanced AI insights into an optional tier lowers base friction.`
+              : 'Viability depends on whether advanced AI features deliver measurable daily value.',
+          preferredBySegments: earlySegments,
+          keyRisks: 'Free/base users may never upgrade if baseline experience is sufficient.',
+          evidenceCount: premiumCount,
+        },
+        {
+          model: 'Bundled Device-Service Pricing',
+          viabilityAssessment:
+            bundleCount > 0
+              ? `Mentioned in ${bundleCount} interaction(s); bundling 6-12 months of AI service reduces perceived subscription lock-in.`
+              : 'Unverified in deliberations; test bundled intro pricing vs. separate hardware/AI pricing.',
+          preferredBySegments: cautiousSegments,
+          keyRisks: 'Higher initial checkout price can deter budget-constrained buyers.',
+          evidenceCount: bundleCount,
+        },
+      ]
+    : isMarketplaceScenario
+      ? [
+          {
+            model: 'Transaction Commission',
+            viabilityAssessment:
+              usageCount > 0
+                ? `Mentioned in ${usageCount} interaction(s); aligns platform revenue directly with completed transactions.`
+                : 'Insufficient evidence on acceptable take-rate percentage.',
+            preferredBySegments: cautiousSegments,
+            keyRisks: 'Disintermediation if buyers and sellers transact off-platform.',
+            evidenceCount: usageCount,
+          },
+          {
+            model: 'Freemium + Pro Tools',
+            viabilityAssessment:
+              freemiumCount > 0
+                ? `Mentioned in ${freemiumCount} interaction(s); lowers supply onboarding friction.`
+                : 'Helps seed supply, though conversion to paid pro tools is unverified.',
+            preferredBySegments: earlySegments,
+            keyRisks: 'Low free-to-paid conversion without clear workflow lock-in.',
+            evidenceCount: freemiumCount,
+          },
+          {
+            model: 'Monthly Subscription',
+            viabilityAssessment:
+              subCount > 0
+                ? `Mentioned in ${subCount} interaction(s); requires consistent repeat usage to justify recurring fees.`
+                : 'Recurring fee viability is unverified in current deliberations.',
+            preferredBySegments: earlySegments,
+            keyRisks: 'Churn among infrequent buyers or seasonal sellers.',
+            evidenceCount: subCount,
+          },
+          {
+            model: 'Featured / Promoted Listings',
+            viabilityAssessment:
+              premiumCount > 0
+                ? `Mentioned in ${premiumCount} interaction(s); monetizes high-intent supply.`
+                : 'Requires sufficient marketplace traffic before promoted placement has value.',
+            preferredBySegments: earlySegments,
+            keyRisks: 'Degrades buyer trust if promoted results lower match quality.',
+            evidenceCount: premiumCount,
+          },
+        ]
+      : [
+          {
+            model: 'Monthly / Annual Subscription',
+            viabilityAssessment:
+              subCount > 0
+                ? `Mentioned in ${subCount} interaction(s); viability depends on demonstrable repeat value.`
+                : 'Insufficient direct evidence; recurring willingness to pay remains unverified.',
+            preferredBySegments: earlySegments,
+            keyRisks: 'Subscription fatigue and churn if core problem is episodic.',
+            evidenceCount: subCount,
+          },
+          {
+            model: 'Freemium + Paid Upgrade',
+            viabilityAssessment:
+              freemiumCount > 0
+                ? `Mentioned in ${freemiumCount} interaction(s); lowers initial trust and trial barriers.`
+                : 'Reduces adoption friction for cautious evaluators; upgrade triggers need testing.',
+            preferredBySegments: cautiousSegments,
+            keyRisks: 'High support/compute costs from non-paying free users.',
+            evidenceCount: freemiumCount,
+          },
+          {
+            model: 'Usage-Based / Pay-Per-Use',
+            viabilityAssessment:
+              usageCount > 0
+                ? `Mentioned in ${usageCount} interaction(s); matches spend to actual usage.`
+                : 'Appeals to budget-conscious users who avoid fixed monthly commitments.',
+            preferredBySegments: cautiousSegments,
+            keyRisks: 'Unpredictable revenue and usage hesitation if pricing feels metered.',
+            evidenceCount: usageCount,
+          },
+          {
+            model: 'Premium / Pro Tier',
+            viabilityAssessment:
+              premiumCount > 0
+                ? `Mentioned in ${premiumCount} interaction(s); captures higher willingness to pay from power users.`
+                : 'Requires clear differentiation between core utility and pro features.',
+            preferredBySegments: earlySegments,
+            keyRisks: 'Over-gating essential features hurts word-of-mouth.',
+            evidenceCount: premiumCount,
+          },
+        ];
+
+  const demandCount = countMatches(/\b(need|demand|problem|pain|useful|solve|want)\b/);
+  const priceCount = countMatches(/\b(price|pricing|cost|expensive|cheap|fee|tier|discount)\b/);
+  const compCount = countMatches(/\b(competitor|alternative|substitute|existing|already use|excel|manual|incumbent)\b/);
+  const techCount = countMatches(/\b(technical|accuracy|feasible|latency|integration|bug|reliable|quality|hardware|sensor)\b/);
+  const trustCount = countMatches(/\b(trust|privacy|security|skeptic|risk|transparent|scam|reliable|safety)\b/);
+  const distCount = countMatches(/\b(discover|channel|marketing|onboard|word of mouth|distribution|acquire)\b/);
+  const retentionCount = countMatches(/\b(retain|retention|repeat|churn|habit|daily|long-term|stick)\b/);
+  const bizCount = countMatches(/\b(margin|unit economics|revenue|business model|monetize|sustainable|profit)\b/);
+  const regCount = countMatches(/\b(regulation|regulatory|legal|compliance|gdpr|privacy law|license|fda|safety)\b/);
+
+  return {
+    interestVsPurchaseIntent: `Conceptual support (${finalDist.supportivePct.toFixed(1)}%) and business-model topic mentions (${totalModelMentions}/${interactions.length}) are NOT purchase signals. Conditional purchase intent appeared in ${purchaseIntentCount} interaction(s), explicit willingness-to-pay in ${wtpCount} interaction(s), and actual payment commitments are 0 (synthetic simulation). Interest must not be conflated with proven willingness to pay.`,
+    evidenceBreakdown,
+    dimensions: [
+      mkDim('1. Customer Demand', demandCount, 'Agents discussed core problem urgency and utility'),
+      mkDim('2. Willingness to Pay', wtpCount, 'Agents evaluated actual payment commitment'),
+      mkDim('3. Pricing Sensitivity', priceCount, 'Agents debated price levels, tiers, or affordability'),
+      mkDim(
+        '4. Customer Segments',
+        communities.length,
+        `${communities.length} distinct cluster(s) identified across ${domain.slice(0, 60)}`
+      ),
+      mkDim('5. Competition & Substitutes', compCount, 'Agents compared against existing alternatives/substitutes'),
+      mkDim('6. Technical Feasibility', techCount, 'Agents questioned technical accuracy or implementation'),
+      mkDim('7. Trust & Adoption Barriers', trustCount, 'Agents raised trust, privacy, or switching barriers'),
+      mkDim('8. Distribution & Acquisition', distCount, 'Agents discussed discovery or onboarding channels'),
+      mkDim('9. Retention & Repeat Usage', retentionCount, 'Agents evaluated long-term habit or churn risk'),
+      mkDim('10. Business Model Viability', bizCount, 'Agents examined monetization and unit economics'),
+      mkDim('11. Regulatory Considerations', regCount, 'Agents raised compliance or legal considerations'),
+      mkDim(
+        '12. Unresolved Assumptions',
+        frictionPoints.length,
+        `${frictionPoints.length} open friction theme(s) remain unresolved`
+      ),
+    ],
+    businessModelComparison,
+  };
+}
+
+export function auditReportConsistency(
+  report: IntelligenceReport,
+  actualAgentCount: number,
+  agents?: Array<{ id: string; name: string; role: string; archetype: string }>
+): { passed: boolean; checks: string[]; warnings: string[] } {
+  const checks: string[] = [];
+  const warnings: string[] = [];
+
+  const finalDist = report.sentimentAnalytics.finalDistribution;
+  const distSum = finalDist.supportiveCount + finalDist.neutralCount + finalDist.opposedCount;
+  if (distSum === actualAgentCount) {
+    checks.push(`Agent stance counts sum to ${actualAgentCount}`);
+  } else {
+    warnings.push(`Stance counts sum (${distSum}) != agentCount (${actualAgentCount})`);
+  }
+
+  // Verify support % matches actual supportiveCount / totalAgents
+  if (actualAgentCount > 0) {
+    const expectedSupportPct = Math.round((finalDist.supportiveCount / actualAgentCount) * 1000) / 10;
+    if (Math.abs(finalDist.supportivePct - expectedSupportPct) <= 0.2) {
+      checks.push(`Support percentage (${finalDist.supportivePct}%) matches supportiveCount (${finalDist.supportiveCount}/${actualAgentCount})`);
+    } else {
+      warnings.push(`Support percentage (${finalDist.supportivePct}%) mismatches ${expectedSupportPct}%`);
+    }
+  }
+
+  const pctSum = finalDist.supportivePct + finalDist.neutralPct + finalDist.opposedPct;
+  if (Math.abs(pctSum - 100) <= 0.5 || actualAgentCount === 0) {
+    checks.push(`Stance percentages sum consistently (${pctSum.toFixed(1)}%)`);
+  } else {
+    warnings.push(`Stance percentages sum to ${pctSum.toFixed(1)}% instead of ~100%`);
+  }
+
+  // Strict mind changer validation: must have shiftedCategory === true AND fromStance !== toStance AND |delta| >= 0.05
+  const invalidMindChangers = report.opinionEvolution.mindChangers.filter(
+    (m) => !m.shiftedCategory || m.fromStance === m.toStance || Math.abs(m.delta) < 0.05
+  );
+  if (invalidMindChangers.length === 0 && report.opinionEvolution.totalMindChangers === report.opinionEvolution.mindChangers.length) {
+    checks.push(`Mind changers (${report.opinionEvolution.totalMindChangers}) all represent genuine core stance changes`);
+  } else {
+    warnings.push(`Found ${invalidMindChangers.length} invalid mind changer(s) without a core stance change`);
+  }
+
+  // Sequential cluster IDs (0..k-1) and exact population sum
+  const clusters = report.consensusMetrics.communities;
+  const clusterSum = clusters.reduce((acc, c) => acc + c.memberCount, 0);
+  const sequentialIds = clusters.every((c, idx) => c.communityId === idx);
+  if (clusterSum === actualAgentCount && sequentialIds) {
+    checks.push(`Cluster IDs are sequential (0..${Math.max(0, clusters.length - 1)}) and sum to ${actualAgentCount}`);
+  } else {
+    if (clusterSum !== actualAgentCount) warnings.push(`Cluster member counts (${clusterSum}) != agentCount (${actualAgentCount})`);
+    if (!sequentialIds) warnings.push(`Cluster IDs have gaps: [${clusters.map((c) => c.communityId).join(', ')}]`);
+  }
+
+  // Check consensus vs polarization contradiction
+  if (report.consensusMetrics.finalConsensus >= 0.75 && report.consensusMetrics.polarizationIndex >= 0.50) {
+    warnings.push('High consensus and high polarization reported simultaneously — inspect dispersion vs faction split');
+  } else {
+    checks.push('Consensus and polarization metrics are mutually consistent');
+  }
+
+  // Check risk unique agent counts do not exceed population
+  const invalidRisks = (report.opportunitiesAndRisks || []).filter(
+    (r) => typeof r.affectedAgentsCount === 'number' && r.affectedAgentsCount > actualAgentCount
+  );
+  if (invalidRisks.length === 0) {
+    checks.push('Risk affected-agent counts are within population bounds');
+  } else {
+    warnings.push(`${invalidRisks.length} risk(s) report affectedAgentsCount > totalAgents`);
+  }
+
+  // Check executive summary vs detailed findings (anti-hallucination)
+  const summaryLower = report.summary.executiveSummary.toLowerCase();
+  const positiveMindChangers = report.opinionEvolution.mindChangers.filter((m) => m.delta > 0).length;
+  let summaryConflict = false;
+
+  if (finalDist.opposedPct >= 60 && summaryLower.includes('broad consensus') && !summaryLower.includes('opposed')) {
+    warnings.push('Executive summary wording conflicts with >=60% opposed population');
+    summaryConflict = true;
+  }
+  if (positiveMindChangers === 0 && /convert(ed|ing)\s+skeptic/i.test(report.summary.executiveSummary)) {
+    warnings.push('Executive summary claims skeptics were converted when positive stance changers == 0');
+    summaryConflict = true;
+  }
+  if (report.consensusMetrics.consensusDelta < -0.05 && /solidif(y|ied|ying)\s+.*consensus/i.test(report.summary.executiveSummary)) {
+    warnings.push('Executive summary claims consensus solidified while consensusDelta is negative');
+    summaryConflict = true;
+  }
+  if (!summaryConflict) {
+    checks.push('Executive summary aligns with underlying distribution and stance trajectories');
+  }
+
+  // Persona identity consistency check (when agent records are provided)
+  if (agents && agents.length > 0) {
+    const agentById = new Map(agents.map((a) => [a.id, a]));
+    const nameSet = new Set(agents.map((a) => a.name.trim().toLowerCase()));
+    if (nameSet.size !== agents.length) {
+      warnings.push(`Duplicate persona names detected (${agents.length - nameSet.size} duplicate(s))`);
+    } else {
+      checks.push('All persona names are unique');
+    }
+
+    const identityMismatches = report.opinionEvolution.mindChangers.filter((mc) => {
+      const ref = agentById.get(mc.agentId);
+      return !ref || ref.name !== mc.agentName || ref.role !== mc.role || ref.archetype !== mc.archetype;
+    });
+    const allInfluencers = [
+      ...report.influencers.topPersuaders,
+      ...report.influencers.bridgeAgents,
+      ...report.influencers.communityLeaders,
+    ];
+    const influencerMismatches = allInfluencers.filter((inf) => {
+      const ref = agentById.get(inf.agentId);
+      return !ref || ref.name !== inf.agentName || ref.role !== inf.role || ref.archetype !== inf.archetype;
+    });
+    const agentByName = new Map(agents.map((a) => [a.name, a]));
+    const quoteRoleMismatches = report.frictionPoints
+      .flatMap((fp) => fp.sampleQuotes)
+      .filter((sq) => {
+        const ref = agentByName.get(sq.agentName);
+        return !ref || ref.role !== sq.role;
+      });
+
+    if (identityMismatches.length === 0 && influencerMismatches.length === 0 && quoteRoleMismatches.length === 0) {
+      checks.push('Persona identities, roles, and archetypes match across mind changers, influencers, quotes, and agent records');
+    } else {
+      warnings.push(
+        `Persona identity mismatch detected (mindChangers=${identityMismatches.length}, influencers=${influencerMismatches.length}, quotes=${quoteRoleMismatches.length})`
+      );
+    }
+  }
+
+  // Trajectory R0 / Final consistency check
+  const trajectories = report.sentimentAnalytics.trajectories;
+  if (trajectories.length > 0) {
+    const r0 = trajectories[0];
+    const last = trajectories[trajectories.length - 1];
+    const r0Match = Math.abs(r0.supportivePct - report.sentimentAnalytics.initialDistribution.supportivePct) <= 0.2;
+    const lastMatch = Math.abs(last.supportivePct - finalDist.supportivePct) <= 0.2;
+    if (r0Match && lastMatch) {
+      checks.push('Round trajectories (R0..Final) match initial and final stance distributions');
+    } else {
+      warnings.push('Round trajectory endpoints diverge from initial/final stance distributions');
+    }
+  }
+
+  return {
+    passed: warnings.length === 0,
+    checks,
+    warnings,
+  };
 }

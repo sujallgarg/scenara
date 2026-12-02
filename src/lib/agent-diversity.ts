@@ -225,11 +225,21 @@ export function enforceCohortDiversity(agents: SynthesizedAgent[]): SynthesizedA
       goals: [...agents[idx].goals],
     };
 
-    // Disambiguate name if duplicate
+    // Disambiguate name if duplicate (loop until guaranteed unique)
     let cleanName = candidate.name.trim();
     if (seenNames.has(cleanName.toLowerCase())) {
-      const romanNumerals = ['II', 'III', 'IV', 'Jr.', 'Sr.', 'V'];
-      cleanName = `${cleanName} ${romanNumerals[idx % romanNumerals.length]}`;
+      const suffixes = ['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+      let suffixIdx = 0;
+      while (seenNames.has(`${cleanName} ${suffixes[suffixIdx % suffixes.length]}`.toLowerCase())) {
+        suffixIdx++;
+        if (suffixIdx >= suffixes.length) {
+          cleanName = `${cleanName} #${idx + 1}`;
+          break;
+        }
+      }
+      if (suffixIdx < suffixes.length) {
+        cleanName = `${cleanName} ${suffixes[suffixIdx]}`;
+      }
     }
     seenNames.add(cleanName.toLowerCase());
     candidate.name = cleanName;

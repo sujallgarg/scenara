@@ -3,7 +3,7 @@ dotenv.config();
 
 import { prisma } from '../src/lib/prisma';
 import { runSimulationOrchestrator } from '../src/lib/simulation-engine';
-import { reserveCredits } from '../src/lib/billing';
+import { authorizeIdeaSimulation } from '../src/lib/billing';
 import { validateGeminiConnection } from '../src/lib/gemini';
 import bcrypt from 'bcryptjs';
 
@@ -27,11 +27,10 @@ async function runEndToEndVerification() {
       email: testEmail,
       name: 'E2E Test User',
       passwordHash,
-      credits: 1000,
       plan: 'PRO',
     },
   });
-  console.log(`Created user: ${user.id} (${user.email}) with ${user.credits} credits.`);
+  console.log(`Created user: ${user.id} (${user.email}).`);
 
   // 3. Create simulation: 10 agents, 3 rounds
   console.log('\nStep 3: Creating 10-agent, 3-round simulation...');
@@ -48,17 +47,13 @@ async function runEndToEndVerification() {
   });
   console.log(`Created simulation: ${simulation.id} (Status: ${simulation.status})`);
 
-  // 4. Reserve credits
-  console.log('\nStep 4: Reserving credits...');
-  const reservation = await reserveCredits({
+  // 4. Authorize idea simulation
+  console.log('\nStep 4: Authorizing idea simulation...');
+  const reservation = await authorizeIdeaSimulation({
     userId: user.id,
     simulationId: simulation.id,
-    agentCount: simulation.agentCount,
-    rounds: simulation.totalRounds,
   });
-  console.log('Reservation result:', reservation);
-  const userAfterReservation = await prisma.user.findUnique({ where: { id: user.id } });
-  console.log(`User balance after reservation: ${userAfterReservation?.credits} (Cost: ${reservation.cost})`);
+  console.log('Authorization result:', reservation);
 
   // 5. Execute simulation with LIVE LLM (dryRun: false)
   console.log('\nStep 5: Executing multi-round simulation orchestrator with LIVE Gemini AI...');

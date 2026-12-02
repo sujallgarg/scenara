@@ -67,12 +67,17 @@ export async function failJob(jobId: string, error: string): Promise<void> {
   const job = await prisma.workerJob.findUnique({ where: { id: jobId } });
   if (!job) return;
 
-  const isQuotaError =
+  const lower = error.toLowerCase();
+  const isFatalNonRetryable =
     error.includes('Gemini API quota exhausted') ||
     error.includes('exceeded your current quota') ||
-    error.includes('Quota exceeded');
+    error.includes('Quota exceeded') ||
+    lower.includes('api_key is required') ||
+    lower.includes('invalid_api_key') ||
+    lower.includes('limit exceeded') ||
+    lower.includes('not found');
 
-  if (!isQuotaError && job.attempts < job.maxAttempts) {
+  if (!isFatalNonRetryable && job.attempts < job.maxAttempts) {
     // Requeue for retry
     await prisma.workerJob.update({
       where: { id: jobId },
@@ -88,13 +93,13 @@ export async function failJob(jobId: string, error: string): Promise<void> {
     const sim = await prisma.simulation.update({
       where: { id: job.simulationId },
       data: { status: 'FAILED' },
-      select: { userId: true, creditsDeducted: true },
+      select: { userId: true, paymentAuthorized: true },
     });
     
-    // Automatically refund credits if deducted
-    if (sim?.creditsDeducted) {
-      const { refundCredits } = await import('./billing');
-      await refundCredits({
+    // Automatically restore free allowance or $5 idea pass if simulation failed
+    if (sim?.paymentAuthorized) {
+      const { refundIdeaPassIfNeeded } = await import('./billing');
+      await refundIdeaPassIfNeeded({
         userId: sim.userId,
         simulationId: job.simulationId,
         reason: `Automated refund after worker execution failure: ${error}`,

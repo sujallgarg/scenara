@@ -106,8 +106,19 @@ describe('Gemini Integration, Models and Cost Estimations', () => {
     }
   });
 
-  it('GET /api/gemini/validate returns models, rateLimits and sample cost estimates', async () => {
-    const res = await geminiValidateHandler();
+  it('GET /api/gemini/validate requires auth (401) and returns models, rateLimits and sample cost estimates when authenticated', async () => {
+    const { NextRequest } = await import('next/server');
+    const { generateToken } = await import('../src/lib/auth');
+
+    const unauthReq = new NextRequest('http://localhost:3000/api/gemini/validate');
+    const unauthRes = await geminiValidateHandler(unauthReq);
+    assert.equal(unauthRes.status, 401);
+
+    const token = generateToken({ userId: 'test-user', email: 'test@scenara.ai' });
+    const req = new NextRequest('http://localhost:3000/api/gemini/validate', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const res = await geminiValidateHandler(req);
     assert.equal(res.status, 200);
 
     const data = await res.json();

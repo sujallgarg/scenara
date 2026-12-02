@@ -18,20 +18,21 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!auth) return apiError('Unauthorized', 401);
 
   const { id } = await params;
-  const sim = await getOwnedSimulation(id, auth.userId);
-  if (!sim) return apiError('Simulation not found', 404);
+  const lite = req.nextUrl.searchParams.get('lite') === '1';
 
-  const full = await prisma.simulation.findUnique({
-    where: { id },
+  const full = await prisma.simulation.findFirst({
+    where: { id, userId: auth.userId },
     include: {
-      agents: {
-        include: {
-          memories: {
-            orderBy: { roundNumber: 'asc' },
-            take: 25,
+      agents: lite
+        ? true
+        : {
+            include: {
+              memories: {
+                orderBy: { roundNumber: 'asc' },
+                take: 15,
+              },
+            },
           },
-        },
-      },
       relationships: true,
       rounds: {
         orderBy: { roundNumber: 'asc' },
@@ -40,10 +41,29 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
           snapshots: true,
         },
       },
-      result: true,
-      workerJob: true,
+      result: lite
+        ? {
+            select: {
+              id: true,
+              simulationId: true,
+              executiveSummary: true,
+              sentimentBreakdown: true,
+              keyFrictionPoints: true,
+              strategicRecommendations: true,
+              unexpectedFindings: true,
+            },
+          }
+        : true,
+      workerJob: {
+        select: {
+          status: true,
+          lastError: true,
+          attempts: true,
+        },
+      },
     },
   });
+  if (!full) return apiError('Simulation not found', 404);
   return apiSuccess({ simulation: full });
 }
 

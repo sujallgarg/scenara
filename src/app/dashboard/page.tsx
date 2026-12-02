@@ -40,9 +40,21 @@ export default function DashboardPage() {
       try {
         setLoading(true);
 
-        const authRes = await apiFetch<{
-          user: { id: string; email: string; name: string; credits: number; plan: string };
-        }>('/api/auth/me');
+        const [authRes, simRes] = await Promise.all([
+          apiFetch<{
+            user: {
+              id: string;
+              email: string;
+              name: string;
+              plan: string;
+              freeIdeasRemaining?: number;
+              paidPassesAvailable?: number;
+              usedIdeasCount?: number;
+              canSimulate?: boolean;
+            };
+          }>('/api/auth/me'),
+          apiFetch<{ simulations: SimulationItem[] }>('/api/simulations'),
+        ]);
 
         if (authRes.user) {
           setUser({
@@ -50,11 +62,13 @@ export default function DashboardPage() {
             email: authRes.user.email,
             name: authRes.user.name,
             plan: authRes.user.plan || 'Pro Plan',
-            credits: authRes.user.credits ?? 0,
+            freeIdeasRemaining: authRes.user.freeIdeasRemaining ?? 1,
+            paidPassesAvailable: authRes.user.paidPassesAvailable ?? 0,
+            usedIdeasCount: authRes.user.usedIdeasCount ?? 0,
+            canSimulate: authRes.user.canSimulate ?? true,
           });
         }
 
-        const simRes = await apiFetch<{ simulations: SimulationItem[] }>('/api/simulations');
         if (simRes.simulations) {
           setSimulations(simRes.simulations);
         } else {
@@ -92,7 +106,11 @@ export default function DashboardPage() {
         subtitle="Multi-agent social simulation workspace"
         actions={
           <span className="text-xs text-slate-500 font-medium hidden sm:inline">
-            Pre-launch limit: <span className="text-emerald-600 font-semibold">30 agents • 3 rounds</span>
+            {user?.hasCustomLlm ? (
+              <>Custom LLM: <span className="text-emerald-600 font-semibold">100 agents • 3 rounds</span></>
+            ) : (
+              <>Beta limit: <span className="text-emerald-600 font-semibold">15 agents • 2 rounds</span></>
+            )}
           </span>
         }
       />

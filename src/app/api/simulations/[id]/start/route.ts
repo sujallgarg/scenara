@@ -3,7 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { getAuthFromRequest } from '@/lib/auth';
 import { apiError, apiSuccess } from '@/lib/api-error';
 import { enqueueSimulation } from '@/lib/worker';
-import { reserveCredits } from '@/lib/billing';
+import { authorizeIdeaSimulation, refundIdeaPassIfNeeded } from '@/lib/billing';
 
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const auth = getAuthFromRequest(req);
@@ -13,14 +13,12 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const sim = await prisma.simulation.findUnique({ where: { id } });
   if (!sim || sim.userId !== auth.userId) return apiError('Simulation not found', 404);
 
-  // If already generating or running, return idempotent success without re-deducting
+  // If already generating or running, return idempotent success
   if (['GENERATING_NETWORK', 'RUNNING'].includes(sim.status)) {
-    const user = await prisma.user.findUnique({ where: { id: auth.userId }, select: { credits: true } });
     return apiSuccess({
       started: true,
       simulationId: id,
-      creditCost: sim.creditCost,
-      balanceAfter: user?.credits ?? 0,
+      priceUsd: sim.priceUsd,
       alreadyRunning: true,
     });
   }
@@ -29,19 +27,27 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return apiError(`Cannot start simulation in status: ${sim.status}`, 409);
   }
 
-  // Reserve credits before launching background processing
-  const reservation = await reserveCredits({
+  // Authorize: 1 free idea simulation per user, then $5 per idea
+  const authResult = await authorizeIdeaSimulation({
     userId: auth.userId,
     simulationId: id,
-    agentCount: sim.agentCount,
-    rounds: sim.totalRounds,
   });
 
-  if (!reservation.success) {
-    return apiError(reservation.error || 'Failed to reserve credits', 402);
+  if (!authResult.success) {
+    return apiError(authResult.error || 'Payment required ($5 per idea)', 402);
   }
 
-  await enqueueSimulation(id);
+  try {
+    await enqueueSimulation(id);
+  } catch (enqueueErr) {
+    await refundIdeaPassIfNeeded({
+      userId: auth.userId,
+      simulationId: id,
+      reason: 'Refunded pass because simulation failed to enqueue',
+    });
+    console.error('[start] enqueue failed:', enqueueErr);
+    return apiError('Failed to queue simulation. Your pass was not deducted.', 500);
+  }
 
   // Trigger the worker (fire-and-forget internal call targeting this simulation)
   const baseUrl = req.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
@@ -57,7 +63,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   return apiSuccess({
     started: true,
     simulationId: id,
-    creditCost: reservation.cost,
-    balanceAfter: reservation.balanceAfter,
+    priceUsd: authResult.costUsd,
+    usedFreeAllowance: authResult.usedFreeAllowance ?? false,
   });
 }

@@ -4,9 +4,10 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { ArrowRight, AlertCircle, Sparkles, Check } from 'lucide-react';
+import { ArrowRight, AlertCircle, Sparkles } from 'lucide-react';
 import { apiFetch } from '@/lib/api-client';
 import { useAppStore } from '@/lib/store';
+import GoogleSignInButton from '@/components/GoogleSignInButton';
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -25,7 +26,7 @@ export default function RegisterPage() {
 
     try {
       const res = await apiFetch<{
-        user: { id: string; email: string; name: string; credits?: number; plan?: string };
+        user: { id: string; email: string; name: string; plan?: string };
       }>('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({ name, email, password }),
@@ -37,7 +38,10 @@ export default function RegisterPage() {
           name: res.user.name,
           email: res.user.email,
           plan: res.user.plan || 'Pro Plan',
-          credits: res.user.credits ?? 1000,
+          freeIdeasRemaining: 1,
+          paidPassesAvailable: 0,
+          usedIdeasCount: 0,
+          canSimulate: true,
         });
 
         router.push('/dashboard');
@@ -67,7 +71,7 @@ export default function RegisterPage() {
             Create your Scenara Account
           </h1>
           <p className="text-xs text-slate-500">
-            Start simulating synthetic societies with 1,000 complimentary credits.
+            Simulate your first startup idea for free. Additional ideas are $5 each.
           </p>
         </div>
 
@@ -77,6 +81,16 @@ export default function RegisterPage() {
             <span>{error}</span>
           </div>
         )}
+
+        <GoogleSignInButton label="Sign up with Google" />
+
+        <div className="relative flex items-center py-0.5">
+          <div className="flex-grow border-t border-slate-200" />
+          <span className="flex-shrink mx-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+            or
+          </span>
+          <div className="flex-grow border-t border-slate-200" />
+        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -118,7 +132,7 @@ export default function RegisterPage() {
 
           <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-800">
             <Sparkles className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-            <span>Includes Pro Tier access + 1,000 initial simulation credits.</span>
+            <span>Your first idea simulation is 100% free — $5 per additional idea.</span>
           </div>
 
           <button

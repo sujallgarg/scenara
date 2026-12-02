@@ -1,3 +1,20 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { callCustomLlm, type UserLlmConfig } from './user-llm';
+
+const userLlmStorage = new AsyncLocalStorage<UserLlmConfig | null>();
+
+export function runWithUserLlm<T>(config: UserLlmConfig | null, fn: () => Promise<T>): Promise<T> {
+  return userLlmStorage.run(config, fn);
+}
+
+export function getActiveUserLlm(): UserLlmConfig | null {
+  const store = userLlmStorage.getStore();
+  if (store && store.enabled && store.verified && store.model) {
+    return store;
+  }
+  return null;
+}
+
 export interface GenerationConfig {
   temperature?: number;
   topP?: number;
@@ -19,6 +36,7 @@ export const MODELS = {
 } as const;
 
 export function hasLlmApiKey(): boolean {
+  if (getActiveUserLlm()) return true;
   const key = process.env.GROQ_API_KEY;
   return Boolean(key && key.trim().length > 5);
 }
@@ -133,6 +151,25 @@ export interface LlmModelAdapter {
 }
 
 export function getModel(modelName: string = MODELS.NETWORK_GENERATION, config?: GenerationConfig): LlmModelAdapter {
+  const activeUserLlm = getActiveUserLlm();
+  if (activeUserLlm) {
+    return {
+      async generateContent(prompt: string) {
+        const content = await callCustomLlm(activeUserLlm, prompt, {
+          temperature: config?.temperature,
+          topP: config?.topP,
+          maxOutputTokens: config?.maxOutputTokens,
+          responseMimeType: config?.responseMimeType,
+        });
+        return {
+          response: {
+            text: () => content,
+          },
+        };
+      },
+    };
+  }
+
   const resolvedModel = modelName.startsWith('gemini-') ? FALLBACK_MODEL : modelName;
 
   return {

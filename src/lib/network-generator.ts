@@ -341,43 +341,63 @@ export async function saveRelationshipsBatch(
     }
   }
 
+  const existingEdgeCount = await prisma.agentRelationship.count({ where: { simulationId } });
+
   for (let i = 0; i < uniqueEdges.length; i += batchSize) {
     const chunk = uniqueEdges.slice(i, i + batchSize);
 
-    await prisma.$transaction(async (tx) => {
-      for (const e of chunk) {
-        await tx.agentRelationship.upsert({
-          where: {
-            simulationId_sourceAgentId_targetAgentId: {
+    if (existingEdgeCount === 0) {
+      await prisma.agentRelationship.createMany({
+        data: chunk.map((e) => ({
+          simulationId,
+          sourceAgentId: e.source,
+          targetAgentId: e.target,
+          relationshipType: e.relationshipType,
+          weight: e.weight,
+          trustScore: e.trustScore,
+          influenceStrength: e.influenceStrength,
+          ideologicalSimilarity: e.ideologicalSimilarity,
+          interactionFrequency: e.interactionFrequency,
+          relationshipDirection: e.relationshipDirection,
+        })),
+        skipDuplicates: true,
+      });
+    } else {
+      await Promise.all(
+        chunk.map((e) =>
+          prisma.agentRelationship.upsert({
+            where: {
+              simulationId_sourceAgentId_targetAgentId: {
+                simulationId,
+                sourceAgentId: e.source,
+                targetAgentId: e.target,
+              },
+            },
+            update: {
+              relationshipType: e.relationshipType,
+              weight: e.weight,
+              trustScore: e.trustScore,
+              influenceStrength: e.influenceStrength,
+              ideologicalSimilarity: e.ideologicalSimilarity,
+              interactionFrequency: e.interactionFrequency,
+              relationshipDirection: e.relationshipDirection,
+            },
+            create: {
               simulationId,
               sourceAgentId: e.source,
               targetAgentId: e.target,
+              relationshipType: e.relationshipType,
+              weight: e.weight,
+              trustScore: e.trustScore,
+              influenceStrength: e.influenceStrength,
+              ideologicalSimilarity: e.ideologicalSimilarity,
+              interactionFrequency: e.interactionFrequency,
+              relationshipDirection: e.relationshipDirection,
             },
-          },
-          update: {
-            relationshipType: e.relationshipType,
-            weight: e.weight,
-            trustScore: e.trustScore,
-            influenceStrength: e.influenceStrength,
-            ideologicalSimilarity: e.ideologicalSimilarity,
-            interactionFrequency: e.interactionFrequency,
-            relationshipDirection: e.relationshipDirection,
-          },
-          create: {
-            simulationId,
-            sourceAgentId: e.source,
-            targetAgentId: e.target,
-            relationshipType: e.relationshipType,
-            weight: e.weight,
-            trustScore: e.trustScore,
-            influenceStrength: e.influenceStrength,
-            ideologicalSimilarity: e.ideologicalSimilarity,
-            interactionFrequency: e.interactionFrequency,
-            relationshipDirection: e.relationshipDirection,
-          },
-        });
-      }
-    });
+          })
+        )
+      );
+    }
 
     savedTotal += chunk.length;
   }

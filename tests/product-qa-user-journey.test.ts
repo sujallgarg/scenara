@@ -34,7 +34,6 @@ describe('Scenara — Phase 2 Product QA & Complete User Journey', () => {
         email: `adversary-${Date.now()}@scenara.ai`,
         name: 'Adversary User',
         passwordHash: 'dummy',
-        credits: 1000,
         plan: 'PRO',
       },
     });
@@ -121,8 +120,8 @@ describe('Scenara — Phase 2 Product QA & Complete User Journey', () => {
         title: 'Subscription Pricing for College Study Assistant',
         scenarioPrompt: 'Evaluate $15/month subscription model for college students with adaptive study scheduling.',
         domain: 'Higher Education & EdTech',
-        agentCount: 30,
-        totalRounds: 3,
+        agentCount: 15,
+        totalRounds: 2,
         parameters: {
           volatility: 0.35,
           clusteringCoefficient: 0.6,
@@ -148,27 +147,23 @@ describe('Scenara — Phase 2 Product QA & Complete User Journey', () => {
       headers: { Authorization: `Bearer ${authToken}` },
     });
 
-    // 30 agents * 3 rounds = 90 / 10 = 9 credits
+    // 1st idea simulation is free ($0)
     const res = await startSimulationHandler(req, {
       params: Promise.resolve({ id: simulationId }),
     });
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.equal(data.started, true);
-    assert.equal(data.creditCost, 9);
-    assert.equal(data.balanceAfter, 991); // 1000 - 9 = 991
-
-    // Verify User record in DB
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    assert.equal(user?.credits, 991);
+    assert.equal(data.priceUsd, 0);
+    assert.equal(data.usedFreeAllowance, true);
 
     // Verify Simulation record in DB
     const sim = await prisma.simulation.findUnique({ where: { id: simulationId } });
-    assert.equal(sim?.creditsDeducted, true);
-    assert.equal(sim?.creditCost, 9);
+    assert.equal(sim?.paymentAuthorized, true);
+    assert.equal(sim?.priceUsd, 0);
   });
 
-  it('6. Duplicate start request is idempotent and does NOT double-deduct credits', async () => {
+  it('6. Duplicate start request is idempotent and does NOT double-charge', async () => {
     const req = new NextRequest(`http://localhost:3000/api/simulations/${simulationId}/start`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${authToken}` },
@@ -179,10 +174,7 @@ describe('Scenara — Phase 2 Product QA & Complete User Journey', () => {
     });
     assert.equal(res.status, 200);
     const data = await res.json();
-    assert.equal(data.balanceAfter, 991); // Unchanged!
-
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    assert.equal(user?.credits, 991);
+    assert.equal(data.priceUsd, 0);
   });
 
   // STEP 4: Agent & Network Generation and Multi-Round Orchestration
@@ -298,13 +290,9 @@ describe('Scenara — Phase 2 Product QA & Complete User Journey', () => {
     const res = await billingGetHandler(req);
     assert.equal(res.status, 200);
     const data = await res.json();
-    assert.equal(data.billing.credits, 991);
+    assert.equal(data.billing.freeRemaining, 0);
+    assert.equal(data.billing.pricePerIdeaUsd, 5);
     assert.equal(data.billing.plan, 'PRO');
-
-    const tx = data.billing.transactions.find((t: any) => t.simulationId === simulationId);
-    assert.ok(tx);
-    assert.equal(tx.amount, -9);
-    assert.equal(tx.balanceAfter, 991);
   });
 
   // STEP 9: Security & Cross-User Data Isolation

@@ -1,21 +1,38 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import { useRouter } from 'next/navigation';
-import { ArrowRight, AlertCircle, Check } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowRight, AlertCircle } from 'lucide-react';
 import { apiFetch } from '@/lib/api-client';
 import { useAppStore } from '@/lib/store';
+import GoogleSignInButton from '@/components/GoogleSignInButton';
 
-export default function LoginPage() {
+const OAUTH_ERROR_MESSAGES: Record<string, string> = {
+  google_not_configured: 'Google Sign-In is not configured yet. Please sign in with email and password.',
+  google_cancelled: 'Google Sign-In was cancelled.',
+  google_state_mismatch: 'Security check failed. Please try signing in with Google again.',
+  google_email_unverified: 'Your Google account email must be verified to sign in.',
+  google_auth_failed: 'Google Sign-In failed. Please try again.',
+};
+
+function LoginForm() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { setUser } = useAppStore();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const oauthErr = searchParams.get('error');
+    if (oauthErr && OAUTH_ERROR_MESSAGES[oauthErr]) {
+      setError(OAUTH_ERROR_MESSAGES[oauthErr]);
+    }
+  }, [searchParams]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,7 +41,16 @@ export default function LoginPage() {
 
     try {
       const res = await apiFetch<{
-        user: { id: string; email: string; name: string; credits?: number; plan?: string };
+        user: {
+          id: string;
+          email: string;
+          name: string;
+          plan?: string;
+          freeIdeasRemaining?: number;
+          paidPassesAvailable?: number;
+          usedIdeasCount?: number;
+          canSimulate?: boolean;
+        };
       }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
@@ -36,7 +62,10 @@ export default function LoginPage() {
           name: res.user.name,
           email: res.user.email,
           plan: res.user.plan || 'Pro Plan',
-          credits: res.user.credits ?? 1000,
+          freeIdeasRemaining: res.user.freeIdeasRemaining ?? 1,
+          paidPassesAvailable: res.user.paidPassesAvailable ?? 0,
+          usedIdeasCount: res.user.usedIdeasCount ?? 0,
+          canSimulate: res.user.canSimulate ?? true,
         });
 
         router.push('/dashboard');
@@ -76,6 +105,16 @@ export default function LoginPage() {
             <span>{error}</span>
           </div>
         )}
+
+        <GoogleSignInButton label="Continue with Google" />
+
+        <div className="relative flex items-center py-0.5">
+          <div className="flex-grow border-t border-slate-200" />
+          <span className="flex-shrink mx-3 text-[11px] font-medium uppercase tracking-wider text-slate-400">
+            or
+          </span>
+          <div className="flex-grow border-t border-slate-200" />
+        </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
@@ -129,6 +168,14 @@ export default function LoginPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function LoginPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-slate-50" />}>
+      <LoginForm />
+    </Suspense>
   );
 }
 

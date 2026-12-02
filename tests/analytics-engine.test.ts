@@ -336,8 +336,8 @@ describe('Module 5: Intelligence & Analytics Engine', () => {
     const communityReports = analyzeCommunities(agents, communities);
     assert.equal(communityReports.length, 2);
 
-    const comm1 = communityReports.find((c) => c.communityId === 1);
-    const comm2 = communityReports.find((c) => c.communityId === 2);
+    const comm1 = communityReports.find((c) => c.communityId === 0);
+    const comm2 = communityReports.find((c) => c.communityId === 1);
 
     assert.ok(comm1);
     assert.ok(comm2);

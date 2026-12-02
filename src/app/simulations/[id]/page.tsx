@@ -34,11 +34,27 @@ import {
   Coins,
   RefreshCw,
 } from 'lucide-react';
+import dynamic from 'next/dynamic';
 import Header from '@/components/Header';
-import NetworkGraph from '@/components/NetworkGraph';
-import OpinionEvolutionChart from '@/components/OpinionEvolutionChart';
+const NetworkGraph = dynamic(() => import('@/components/NetworkGraph'), {
+  ssr: false,
+  loading: () => (
+    <div className="h-[460px] flex items-center justify-center text-xs text-slate-400">
+      Loading social network graph...
+    </div>
+  ),
+});
+const OpinionEvolutionChart = dynamic(() => import('@/components/OpinionEvolutionChart'), {
+  ssr: false,
+  loading: () => (
+    <div className="h-[220px] flex items-center justify-center text-xs text-slate-400">
+      Loading opinion trajectory chart...
+    </div>
+  ),
+});
 import { useAppStore, SelectedAgent } from '@/lib/store';
 import { subscribeToSimulationSSE, apiFetch } from '@/lib/api-client';
+import { computeStanceBreakdown } from '@/lib/sentiment-utils';
 
 type TabType = 'cockpit' | 'population' | 'network' | 'analytics' | 'report';
 
@@ -93,18 +109,16 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
 
   const handleTabChange = (newTab: TabType) => {
     setActiveTab(newTab);
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.set('tab', newTab);
-      window.history.replaceState({}, '', url.toString());
-    }
+    router.replace(`/simulations/${simulationId}?tab=${newTab}`, { scroll: false });
   };
 
   // Helper to load simulation data from API
-  const fetchSimulation = React.useCallback(async (silent = false) => {
+  const fetchSimulation = React.useCallback(async (silent = false, lite = false) => {
     try {
       if (!silent) setLoading(true);
-      const res = await apiFetch<{ simulation: any }>(`/api/simulations/${simulationId}`);
+      const res = await apiFetch<{ simulation: any }>(
+        `/api/simulations/${simulationId}${lite ? '?lite=1' : ''}`
+      );
       if (res.simulation) {
         const sim = res.simulation;
         setSimTitle(sim.title);
@@ -321,14 +335,32 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
   const activeAgents = agentsList;
   const activeRelationships = relationshipList;
 
-  // Real data-driven metrics
-  const supportCount = activeAgents.filter((a) => a.currentSentiment >= 0.1).length;
-  const neutralCount = activeAgents.filter((a) => a.currentSentiment > -0.1 && a.currentSentiment < 0.1).length;
-  const opposeCount = activeAgents.filter((a) => a.currentSentiment <= -0.1).length;
+  // Completed rounds with saved snapshots (only show stance % after a round completes)
+  const completedSnapshotRounds = (rawRounds || [])
+    .filter((r: any) => Array.isArray(r.snapshots) && r.snapshots.length > 0)
+    .sort((a: any, b: any) => a.roundNumber - b.roundNumber);
+  const latestCompletedRound = completedSnapshotRounds[completedSnapshotRounds.length - 1];
+  const latestCompletedRoundNumber = latestCompletedRound?.roundNumber ?? currentRound;
+  const hasCompletedRound = completedSnapshotRounds.length > 0 || simStatus === 'COMPLETED';
+
+  // Source sentiments from the latest completed round's snapshots (or final agents on COMPLETED)
+  const completedSentiments: number[] = !hasCompletedRound
+    ? []
+    : simStatus === 'COMPLETED' && activeAgents.length > 0
+      ? activeAgents.map((a) => a.currentSentiment)
+      : latestCompletedRound?.snapshots
+        ? latestCompletedRound.snapshots.map((s: any) => s.sentimentScore ?? s.sentiment ?? 0)
+        : activeAgents.map((a) => a.currentSentiment);
+
+  const {
+    supportCount,
+    neutralCount,
+    opposeCount,
+    supportPct,
+    neutralPct,
+    opposePct,
+  } = computeStanceBreakdown(completedSentiments);
   const totalAgents = Math.max(1, activeAgents.length);
-  const supportPct = activeAgents.length > 0 ? Math.round((supportCount / totalAgents) * 100) : 0;
-  const neutralPct = activeAgents.length > 0 ? Math.round((neutralCount / totalAgents) * 100) : 0;
-  const opposePct = activeAgents.length > 0 ? Math.max(0, 100 - supportPct - neutralPct) : 0;
 
   // Real age distribution
   const age18_24 = activeAgents.filter((a) => (a.demographics?.age ?? 0) >= 18 && (a.demographics?.age ?? 0) <= 24).length;
@@ -352,24 +384,41 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
       pct: `${Math.round((count / totalAgents) * 100)}%`,
     }));
 
-  // Real round evolution points from snapshots (with sentimentScore field support)
-  const evolutionPoints = (rawRounds || [])
-    .filter((r: any) => r.snapshots && r.snapshots.length > 0)
-    .map((r: any) => {
-      const snaps = r.snapshots;
-      const sup = snaps.filter((s: any) => (s.sentimentScore ?? s.sentiment ?? 0) >= 0.1).length;
-      const neu = snaps.filter((s: any) => (s.sentimentScore ?? s.sentiment ?? 0) > -0.1 && (s.sentimentScore ?? s.sentiment ?? 0) < 0.1).length;
-      const total = Math.max(1, snaps.length);
-      const sPct = Math.round((sup / total) * 100);
-      const nPct = Math.round((neu / total) * 100);
-      const oPct = Math.max(0, 100 - sPct - nPct);
-      return {
-        round: `R${r.roundNumber}`,
-        supportive: sPct,
-        neutral: nPct,
-        opposed: oPct,
-      };
-    });
+  // Real round evolution points from R0 baseline + completed round snapshots (aligned with +/-0.20 analytics-engine thresholds)
+  const baselineBreakdown = activeAgents.length > 0
+    ? computeStanceBreakdown(activeAgents.map((a) => a.baselineSentiment ?? 0))
+    : null;
+  const roundEvolutionPoints = completedSnapshotRounds.map((r: any) => {
+    const breakdown = computeStanceBreakdown(
+      r.snapshots.map((s: any) => s.sentimentScore ?? s.sentiment ?? 0)
+    );
+    return {
+      round: `R${r.roundNumber}`,
+      supportive: breakdown.supportPct,
+      neutral: breakdown.neutralPct,
+      opposed: breakdown.opposePct,
+    };
+  });
+  const evolutionPoints = [
+    ...(baselineBreakdown && roundEvolutionPoints.length > 0
+      ? [{
+          round: 'R0',
+          supportive: baselineBreakdown.supportPct,
+          neutral: baselineBreakdown.neutralPct,
+          opposed: baselineBreakdown.opposePct,
+        }]
+      : []),
+    ...roundEvolutionPoints,
+  ];
+  const reportTrajectoryPoints = Array.isArray(reportResult?.fullReport?.sentimentAnalytics?.trajectories) &&
+    reportResult.fullReport.sentimentAnalytics.trajectories.length > 0
+    ? reportResult.fullReport.sentimentAnalytics.trajectories.map((t: any) => ({
+        round: `R${t.roundNumber}`,
+        supportive: t.supportivePct,
+        neutral: t.neutralPct,
+        opposed: t.opposedPct,
+      }))
+    : evolutionPoints;
 
   // Real Net Shift between initial and final round
   const netShift = evolutionPoints.length >= 2
@@ -397,9 +446,14 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
   // Connect SSE for real-time stream
   useEffect(() => {
     let prevInteractions = -1;
+    let prevRound = -1;
+    let lastFetchAt = 0;
     const unsubscribe = subscribeToSimulationSSE(simulationId, {
       onConnected: (data) => {
-        if (data.currentRound !== undefined) setCurrentRound(data.currentRound);
+        if (data.currentRound !== undefined) {
+          setCurrentRound(data.currentRound);
+          prevRound = data.currentRound;
+        }
         if (data.totalRounds !== undefined) setTotalRounds(data.totalRounds);
         if (data.agentsInitialized !== undefined) setAgentsInitialized(data.agentsInitialized);
         if (data.targetAgents !== undefined) setTargetAgents(data.targetAgents);
@@ -423,12 +477,19 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
           setIsRunning(data.status === 'RUNNING' || data.status === 'GENERATING_NETWORK');
         }
         const currTotal = data.totalInteractions ?? 0;
-        if (currTotal !== prevInteractions && currTotal > 0) {
-          prevInteractions = currTotal;
-          fetchSimulation(true);
-        } else if (data.status === 'COMPLETED' || data.status === 'FAILED') {
+        const roundChanged = data.currentRound !== undefined && data.currentRound !== prevRound;
+        if (roundChanged) {
+          prevRound = data.currentRound;
+        }
+        const now = Date.now();
+        if (data.status === 'COMPLETED' || data.status === 'FAILED') {
           setIsRunning(false);
-          fetchSimulation(true);
+          lastFetchAt = now;
+          fetchSimulation(true, false);
+        } else if (roundChanged || (currTotal !== prevInteractions && currTotal > 0 && now - lastFetchAt >= 3500)) {
+          prevInteractions = currTotal;
+          lastFetchAt = now;
+          fetchSimulation(true, true);
         }
       },
       onDone: (data) => {
@@ -465,61 +526,65 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Top Header */}
-      <Header
-        title={simTitle}
-        badge={{
-          text: isRunning ? 'Running' : simStatus,
-          variant: isRunning ? 'success' : 'warning',
-        }}
-        subtitle={`Simulation #${simulationId.slice(0, 8)} • Round ${currentRound} of ${totalRounds}`}
-        actions={
-          <div className="flex items-center gap-2">
-            <button
-              onClick={toggleSimulation}
-              className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                isRunning
-                  ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200'
-                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
-              }`}
-            >
-              {isRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              <span>{isRunning ? 'Pause' : simStatus === 'DRAFT' || simStatus === 'READY' ? 'Start Simulation' : 'Resume'}</span>
-            </button>
-          </div>
-        }
-      />
+    <div className="min-h-screen bg-slate-50 print:bg-white flex flex-col">
+      {activeTab !== 'report' && (
+        <div className="print:hidden">
+          {/* Top Header */}
+          <Header
+            title={simTitle}
+            badge={{
+              text: isRunning ? 'Running' : simStatus,
+              variant: isRunning ? 'success' : 'warning',
+            }}
+            subtitle={`Simulation #${simulationId.slice(0, 8)} • Round ${currentRound} of ${totalRounds}`}
+            actions={
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={toggleSimulation}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                    isRunning
+                      ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200'
+                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
+                  }`}
+                >
+                  {isRunning ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>{isRunning ? 'Pause' : simStatus === 'DRAFT' || simStatus === 'READY' ? 'Start Simulation' : 'Resume'}</span>
+                </button>
+              </div>
+            }
+          />
 
-      {/* Tab Navigation matching approved UI */}
-      <div className="bg-white border-b border-slate-200 px-8">
-        <nav className="flex space-x-8">
-          {[
-            { id: 'cockpit' as TabType, label: 'Live Cockpit', icon: Play },
-            { id: 'population' as TabType, label: 'Agent Population', icon: Users },
-            { id: 'network' as TabType, label: 'Social Network', icon: Share2 },
-            { id: 'analytics' as TabType, label: 'Intelligence Dashboard', icon: BarChart3 },
-            { id: 'report' as TabType, label: 'Simulation Report', icon: FileText },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => handleTabChange(tab.id)}
-                className={`py-3.5 px-1 border-b-2 font-semibold text-xs flex items-center gap-2 transition-colors ${
-                  isActive
-                    ? 'border-emerald-600 text-emerald-600'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </div>
+          {/* Tab Navigation matching approved UI */}
+          <div className="bg-white border-b border-slate-200 px-8">
+            <nav className="flex space-x-8">
+              {[
+                { id: 'cockpit' as TabType, label: 'Live Cockpit', icon: Play },
+                { id: 'population' as TabType, label: 'Agent Population', icon: Users },
+                { id: 'network' as TabType, label: 'Social Network', icon: Share2 },
+                { id: 'analytics' as TabType, label: 'Intelligence Dashboard', icon: BarChart3 },
+                { id: 'report' as TabType, label: 'Simulation Report', icon: FileText },
+              ].map((tab) => {
+                const Icon = tab.icon;
+                const isActive = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => handleTabChange(tab.id)}
+                    className={`py-3.5 px-1 border-b-2 font-semibold text-xs flex items-center gap-2 transition-colors ${
+                      isActive
+                        ? 'border-emerald-600 text-emerald-600'
+                        : 'border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </div>
+      )}
 
       {/* Main Hub Body */}
       <div className="p-8 max-w-7xl mx-auto w-full flex-1">
@@ -624,13 +689,23 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                 <div className="pt-3 border-t border-slate-100 space-y-1.5">
                   <div className="flex justify-between text-[11px] font-semibold text-slate-600">
                     <span>Population Stance</span>
-                    <span className="text-emerald-700">{supportPct}% Support</span>
+                    {hasCompletedRound ? (
+                      <span className="text-emerald-700">
+                        {supportPct}% Support {simStatus === 'COMPLETED' ? '(Final)' : `(R${latestCompletedRoundNumber})`}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">After Round 1</span>
+                    )}
                   </div>
-                  <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden flex">
-                    <div className="bg-emerald-500 h-full" style={{ width: `${supportPct}%` }} title={`Support: ${supportPct}%`} />
-                    <div className="bg-slate-400 h-full" style={{ width: `${neutralPct}%` }} title={`Neutral: ${neutralPct}%`} />
-                    <div className="bg-rose-500 h-full" style={{ width: `${opposePct}%` }} title={`Oppose: ${opposePct}%`} />
-                  </div>
+                  {hasCompletedRound ? (
+                    <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden flex">
+                      <div className="bg-emerald-500 h-full" style={{ width: `${supportPct}%` }} title={`Support: ${supportPct}%`} />
+                      <div className="bg-slate-400 h-full" style={{ width: `${neutralPct}%` }} title={`Neutral: ${neutralPct}%`} />
+                      <div className="bg-rose-500 h-full" style={{ width: `${opposePct}%` }} title={`Oppose: ${opposePct}%`} />
+                    </div>
+                  ) : (
+                    <div className="w-full bg-slate-100 h-2 rounded-full overflow-hidden" title="Stance percentages appear once Round 1 completes" />
+                  )}
                 </div>
               </div>
 
@@ -858,61 +933,84 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
 
               {/* Live Sentiment Radial Gauge Card */}
               <div className="scenara-card p-5 space-y-4">
-                <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                  Live Sentiment
-                </h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
+                    What Agents Think
+                  </h3>
+                  {hasCompletedRound && (
+                    <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                      {simStatus === 'COMPLETED' ? 'Final' : `After R${latestCompletedRoundNumber}`}
+                    </span>
+                  )}
+                </div>
 
-                <div className="flex flex-col items-center justify-center my-2">
-                  <div className="relative w-28 h-28 flex items-center justify-center">
-                    <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
-                      <path
-                        className="text-slate-100"
-                        strokeWidth="3.5"
-                        stroke="currentColor"
-                        fill="none"
-                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                      />
-                      <path
-                        className="text-emerald-500"
-                        strokeDasharray={`${supportPct}, 100`}
-                        strokeWidth="3.5"
-                        strokeLinecap="round"
-                        stroke="currentColor"
-                        fill="none"
-                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                      />
-                    </svg>
-                    <div className="absolute flex flex-col items-center justify-center text-center">
-                      <span className="text-xl font-extrabold text-slate-900">{supportPct}%</span>
-                      <span className="text-[10px] text-slate-500 font-medium">Support</span>
+                {hasCompletedRound ? (
+                  <>
+                    <div className="flex flex-col items-center justify-center my-2">
+                      <div className="relative w-28 h-28 flex items-center justify-center">
+                        <svg className="w-full h-full transform -rotate-90" viewBox="0 0 36 36">
+                          <path
+                            className="text-slate-100"
+                            strokeWidth="3.5"
+                            stroke="currentColor"
+                            fill="none"
+                            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                          />
+                          <path
+                            className="text-emerald-500"
+                            strokeDasharray={`${supportPct}, 100`}
+                            strokeWidth="3.5"
+                            strokeLinecap="round"
+                            stroke="currentColor"
+                            fill="none"
+                            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                          />
+                        </svg>
+                        <div className="absolute flex flex-col items-center justify-center text-center">
+                          <span className="text-xl font-extrabold text-slate-900">{supportPct}%</span>
+                          <span className="text-[10px] text-slate-500 font-medium">Support</span>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </div>
 
-                {/* Sentiment Breakdown */}
-                <div className="space-y-2 text-xs font-medium pt-2 border-t border-slate-100">
-                  <div className="flex justify-between items-center text-slate-600">
-                    <span className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
-                      Support
-                    </span>
-                    <span className="font-bold text-slate-900">{supportPct}%</span>
+                    {/* Sentiment Breakdown */}
+                    <div className="space-y-2 text-xs font-medium pt-2 border-t border-slate-100">
+                      <div className="flex justify-between items-center text-slate-600">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                          Support ({supportCount})
+                        </span>
+                        <span className="font-bold text-slate-900">{supportPct}%</span>
+                      </div>
+                      <div className="flex justify-between items-center text-slate-600">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-slate-400" />
+                          Neutral ({neutralCount})
+                        </span>
+                        <span className="font-bold text-slate-900">{neutralPct}%</span>
+                      </div>
+                      <div className="flex justify-between items-center text-slate-600">
+                        <span className="flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-rose-500" />
+                          Oppose ({opposeCount})
+                        </span>
+                        <span className="font-bold text-slate-900">{opposePct}%</span>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <div className="py-6 text-center space-y-2">
+                    <div className="w-16 h-16 mx-auto rounded-full border-4 border-slate-100 flex items-center justify-center text-xs font-bold text-slate-400">
+                      --%
+                    </div>
+                    <p className="text-xs font-semibold text-slate-700">
+                      {isRunning ? 'Round 1 in progress' : 'Waiting for Round 1'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">
+                      Agent stance percentages will appear once Round 1 finishes.
+                    </p>
                   </div>
-                  <div className="flex justify-between items-center text-slate-600">
-                    <span className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-slate-400" />
-                      Neutral
-                    </span>
-                    <span className="font-bold text-slate-900">{neutralPct}%</span>
-                  </div>
-                  <div className="flex justify-between items-center text-slate-600">
-                    <span className="flex items-center gap-1.5">
-                      <span className="w-2 h-2 rounded-full bg-rose-500" />
-                      Oppose
-                    </span>
-                    <span className="font-bold text-slate-900">{opposePct}%</span>
-                  </div>
-                </div>
+                )}
               </div>
             </div>
           </div>
@@ -1140,24 +1238,36 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Support
                 </span>
-                <div className="text-3xl font-extrabold text-emerald-600 mt-1">{supportPct}%</div>
-                <span className="text-[11px] text-emerald-700 font-medium">{supportCount} agents supportive</span>
+                <div className="text-3xl font-extrabold text-emerald-600 mt-1">
+                  {hasCompletedRound ? `${supportPct}%` : '--'}
+                </div>
+                <span className="text-[11px] text-emerald-700 font-medium">
+                  {hasCompletedRound ? `${supportCount} agents supportive` : 'Available after Round 1'}
+                </span>
               </div>
 
               <div className="scenara-card p-5">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Neutral
                 </span>
-                <div className="text-3xl font-extrabold text-slate-700 mt-1">{neutralPct}%</div>
-                <span className="text-[11px] text-slate-500 font-medium">{neutralCount} agents undecided</span>
+                <div className="text-3xl font-extrabold text-slate-700 mt-1">
+                  {hasCompletedRound ? `${neutralPct}%` : '--'}
+                </div>
+                <span className="text-[11px] text-slate-500 font-medium">
+                  {hasCompletedRound ? `${neutralCount} agents undecided` : 'Available after Round 1'}
+                </span>
               </div>
 
               <div className="scenara-card p-5">
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   Oppose
                 </span>
-                <div className="text-3xl font-extrabold text-rose-600 mt-1">{opposePct}%</div>
-                <span className="text-[11px] text-rose-700 font-medium">{opposeCount} agents opposed</span>
+                <div className="text-3xl font-extrabold text-rose-600 mt-1">
+                  {hasCompletedRound ? `${opposePct}%` : '--'}
+                </div>
+                <span className="text-[11px] text-rose-700 font-medium">
+                  {hasCompletedRound ? `${opposeCount} agents opposed` : 'Available after Round 1'}
+                </span>
               </div>
 
               <div className="scenara-card p-5">
@@ -1165,9 +1275,11 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                   Net Shift
                 </span>
                 <div className="text-3xl font-extrabold text-emerald-600 mt-1">
-                  {netShift > 0 ? `+${netShift}%` : `${netShift}%`}
+                  {evolutionPoints.length >= 2 ? (netShift > 0 ? `+${netShift}%` : `${netShift}%`) : '--'}
                 </div>
-                <span className="text-[11px] text-emerald-700 font-medium">Trajectory from R1</span>
+                <span className="text-[11px] text-emerald-700 font-medium">
+                  {evolutionPoints.length >= 2 ? 'Trajectory from R1' : 'Needs 2+ completed rounds'}
+                </span>
               </div>
             </div>
 
@@ -1187,7 +1299,11 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                 <ul className="space-y-3 text-xs text-slate-700 leading-relaxed">
                   <li className="flex items-start gap-2.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 flex-shrink-0" />
-                    <span>Current support stance sits at {supportPct}% across the synthesized population.</span>
+                    <span>
+                      {hasCompletedRound
+                        ? `After Round ${latestCompletedRoundNumber}, support sits at ${supportPct}% (${supportCount} of ${completedSentiments.length} agents).`
+                        : 'Agent stance percentages will appear once Round 1 completes.'}
+                    </span>
                   </li>
                   <li className="flex items-start gap-2.5">
                     <span className="w-1.5 h-1.5 rounded-full bg-blue-500 mt-1.5 flex-shrink-0" />
@@ -1210,43 +1326,72 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
         )}
 
         {/* ==================================================================== */}
-        {/* TAB 5: SIMULATION REPORT (Screen 7 - Comprehensive Intelligence) */}
+        {/* TAB 5: SIMULATION REPORT (Standalone Executive Intelligence Report)   */}
         {/* ==================================================================== */}
         {activeTab === 'report' && (
-          <div className="space-y-8">
-            {/* Report Header */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                    Executive Intelligence
-                  </span>
-                  {reportResult?.confidenceScore && (
-                    <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full flex items-center gap-1">
-                      <Sparkles className="w-3 h-3 text-emerald-600" />
-                      {(reportResult.confidenceScore * 100).toFixed(0)}% Confidence
-                    </span>
-                  )}
-                </div>
-                <h2 className="text-xl font-extrabold text-slate-900 tracking-tight mt-1.5">
-                  {reportResult?.headline || `${simTitle} — Executive Intelligence Report`}
-                </h2>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Synthesized across {totalRounds} deliberation rounds with {activeAgents.length} autonomous personas.
-                </p>
-              </div>
-
-              {reportResult && (
-                <div className="flex items-center gap-2 self-start sm:self-auto">
+          <div className="max-w-5xl mx-auto space-y-8">
+            {/* Screen-only Report Action Bar (hidden when printing PDF) */}
+            <div className="print:hidden flex items-center justify-between gap-4 pb-3 border-b border-slate-200">
+              <button
+                type="button"
+                onClick={() => handleTabChange('cockpit')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-900 px-3 py-1.5 rounded-lg hover:bg-white border border-transparent hover:border-slate-200 transition-colors"
+              >
+                <ArrowRight className="w-3.5 h-3.5 rotate-180" />
+                <span>Back to Simulation</span>
+              </button>
+              <div className="flex items-center gap-2">
+                {reportResult && (
                   <button
+                    type="button"
                     onClick={() => window.print()}
-                    className="btn-primary"
+                    className="btn-primary text-xs py-2 px-4"
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>Download PDF</span>
                   </button>
+                )}
+              </div>
+            </div>
+
+            {/* Executive Report Masthead (renders in both screen & PDF) */}
+            <div className="scenara-card p-7 bg-white border-t-4 border-t-emerald-600 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Image src="/scenara-mark.png" alt="Scenara" width={24} height={24} className="object-contain" />
+                  <span className="text-[11px] font-extrabold uppercase tracking-widest text-emerald-700">
+                    Scenara Intelligence Report
+                  </span>
                 </div>
-              )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {reportResult?.confidenceScore !== undefined && (
+                    <span className="text-[10px] font-bold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-full flex items-center gap-1 border border-slate-200">
+                      <Sparkles className="w-3 h-3 text-emerald-600" />
+                      {(reportResult.confidenceScore * 100).toFixed(0)}% Confidence
+                    </span>
+                  )}
+                  {reportResult?.fullReport?.auditReport && (
+                    <span
+                      className={`text-[10px] font-bold px-2.5 py-1 rounded-full border ${
+                        reportResult.fullReport.auditReport.passed
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      {reportResult.fullReport.auditReport.passed ? 'Audit Verified' : 'Audit Notices'}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+                  {reportResult?.headline || `${simTitle} — Executive Intelligence Report`}
+                </h1>
+                <p className="text-xs text-slate-500 mt-1">
+                  {activeAgents.length} autonomous personas • {totalRounds} deliberation rounds • {messages.length} recorded interactions • ID #{simulationId.slice(0, 8)}
+                </p>
+              </div>
             </div>
 
             {!reportResult ? (
@@ -1335,6 +1480,171 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                   </div>
                 </div>
 
+                {/* 2B. Visual Charts: Initial vs Final Stance & Multi-Round Trajectory */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  {/* Initial vs Final Stacked Comparison */}
+                  <div className="lg:col-span-5 scenara-card p-6 space-y-5">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Stance Shift (Initial vs. Final)</h3>
+                      <p className="text-xs text-slate-500">Comparison of Round 0 baseline against final deliberation stances.</p>
+                    </div>
+
+                    {(() => {
+                      const initDist = reportResult.sentimentAnalytics?.initialDistribution;
+                      const finalDist = reportResult.sentimentAnalytics?.finalDistribution;
+                      const rows = [
+                        {
+                          label: 'Initial (R0)',
+                          sup: initDist?.supportivePct ?? supportPct,
+                          neu: initDist?.neutralPct ?? neutralPct,
+                          opp: initDist?.opposedPct ?? opposePct,
+                          avg: initDist?.averageSentiment ?? 0,
+                        },
+                        {
+                          label: 'Final',
+                          sup: finalDist?.supportivePct ?? supportPct,
+                          neu: finalDist?.neutralPct ?? neutralPct,
+                          opp: finalDist?.opposedPct ?? opposePct,
+                          avg: finalDist?.averageSentiment ?? 0,
+                        },
+                      ];
+                      return (
+                        <div className="space-y-4">
+                          {rows.map((row) => (
+                            <div key={row.label} className="space-y-1.5">
+                              <div className="flex justify-between text-xs font-semibold text-slate-700">
+                                <span>{row.label}</span>
+                                <span className="text-slate-500">
+                                  Avg Sentiment: <strong className="text-slate-900">{row.avg >= 0 ? `+${row.avg.toFixed(2)}` : row.avg.toFixed(2)}</strong>
+                                </span>
+                              </div>
+                              <div className="w-full h-5 rounded-lg overflow-hidden flex bg-slate-100 border border-slate-200">
+                                {row.sup > 0 && (
+                                  <div
+                                    className="bg-emerald-500 h-full flex items-center justify-center text-[10px] font-bold text-white"
+                                    style={{ width: `${row.sup}%` }}
+                                    title={`Supportive: ${row.sup}%`}
+                                  >
+                                    {row.sup >= 14 ? `${Math.round(row.sup)}%` : ''}
+                                  </div>
+                                )}
+                                {row.neu > 0 && (
+                                  <div
+                                    className="bg-slate-400 h-full flex items-center justify-center text-[10px] font-bold text-white"
+                                    style={{ width: `${row.neu}%` }}
+                                    title={`Neutral: ${row.neu}%`}
+                                  >
+                                    {row.neu >= 14 ? `${Math.round(row.neu)}%` : ''}
+                                  </div>
+                                )}
+                                {row.opp > 0 && (
+                                  <div
+                                    className="bg-rose-500 h-full flex items-center justify-center text-[10px] font-bold text-white"
+                                    style={{ width: `${row.opp}%` }}
+                                    title={`Opposed: ${row.opp}%`}
+                                  >
+                                    {row.opp >= 14 ? `${Math.round(row.opp)}%` : ''}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+
+                          <div className="space-y-1.5 pt-2 border-t border-slate-100 text-[11px] text-slate-600">
+                            {initDist && (
+                              <div className="flex flex-wrap items-center gap-3">
+                                <span className="font-semibold text-slate-500 w-20">Initial (R0):</span>
+                                <span>{initDist.supportiveCount} supportive</span>
+                                <span>· {initDist.neutralCount} neutral</span>
+                                <span>· {initDist.opposedCount} opposed</span>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-3">
+                              <span className="font-semibold text-slate-700 w-20">Final:</span>
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500" />
+                                Supportive ({finalDist?.supportiveCount ?? supportCount})
+                              </span>
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2.5 h-2.5 rounded-sm bg-slate-400" />
+                                Neutral ({finalDist?.neutralCount ?? neutralCount})
+                              </span>
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-2.5 h-2.5 rounded-sm bg-rose-500" />
+                                Opposed ({finalDist?.opposedCount ?? opposeCount})
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Multi-Round Evolution Line Chart */}
+                  <div className="lg:col-span-7 scenara-card p-6 space-y-4">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">Opinion Trajectory Across Rounds</h3>
+                      <p className="text-xs text-slate-500">Round-by-round evolution from R0 baseline through final deliberation.</p>
+                    </div>
+                    <OpinionEvolutionChart data={reportTrajectoryPoints} />
+                  </div>
+                </div>
+
+                {/* 2C. Community Clusters Visual Breakdown */}
+                {Array.isArray(reportResult.consensusMetrics?.communities) && reportResult.consensusMetrics.communities.length > 0 && (
+                  <div className="scenara-card p-6 space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">Detected Agent Clusters</h3>
+                        <p className="text-xs text-slate-500">
+                          {reportResult.consensusMetrics.clusterDynamicsNote || 'Ideological and network groupings across the population.'}
+                        </p>
+                      </div>
+                      <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700 self-start">
+                        {reportResult.consensusMetrics.communities.length} Clusters
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {reportResult.consensusMetrics.communities.map((c: any) => {
+                        const sharePct = activeAgents.length > 0 ? Math.round((c.memberCount / activeAgents.length) * 100) : 0;
+                        const isSup = c.ideologicalStance === 'SUPPORTIVE';
+                        const isOpp = c.ideologicalStance === 'OPPOSED';
+                        return (
+                          <div key={c.communityId} className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">
+                                {c.clusterName || `Cluster ${c.communityId}`}
+                              </span>
+                              <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                                isSup ? 'bg-emerald-100 text-emerald-800' : isOpp ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-700'
+                              }`}>
+                                {c.memberCount} agents ({sharePct}%)
+                              </span>
+                            </div>
+
+                            <div className="w-full bg-slate-200 h-2 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${isSup ? 'bg-emerald-500' : isOpp ? 'bg-rose-500' : 'bg-slate-500'}`}
+                                style={{ width: `${sharePct}%` }}
+                              />
+                            </div>
+
+                            <div className="flex items-center justify-between text-[11px] text-slate-600">
+                              <span>
+                                Avg Sentiment: <strong className="text-slate-900">{c.averageSentiment >= 0 ? `+${c.averageSentiment.toFixed(2)}` : c.averageSentiment.toFixed(2)}</strong>
+                              </span>
+                              <span>
+                                Internal Consensus: <strong className="text-slate-900">{c.internalConsensus.toFixed(2)}</strong>
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* 3. Key Objections & Friction Points (attributing real quotes) */}
                 <div className="scenara-card p-6 space-y-4">
                   <div className="flex items-center justify-between pb-3 border-b border-slate-100">
@@ -1373,10 +1683,21 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                               {friction.sampleQuotes.slice(0, 2).map((quoteItem: any, qIdx: number) => {
                                 const quoteText = typeof quoteItem === 'string' ? quoteItem : quoteItem.quote;
                                 const author = typeof quoteItem === 'object' && quoteItem.agentName ? `${quoteItem.agentName} (${quoteItem.role})` : null;
+                                const isOverlap = typeof quoteItem === 'object' && Boolean(quoteItem.isMultiCategoryOverlap);
+                                const alsoCited = typeof quoteItem === 'object' && Array.isArray(quoteItem.alsoCitedInCategories)
+                                  ? quoteItem.alsoCitedInCategories
+                                  : [];
                                 return (
                                   <div key={qIdx} className="text-xs text-slate-600 italic bg-white p-2.5 rounded-lg border border-slate-200/60">
                                     &ldquo;{quoteText}&rdquo;
-                                    {author && <span className="block not-italic text-[10px] font-bold text-slate-500 mt-1">&mdash; {author}</span>}
+                                    <div className="flex flex-wrap items-center justify-between gap-1 mt-1 not-italic">
+                                      {author && <span className="text-[10px] font-bold text-slate-500">&mdash; {author}</span>}
+                                      {isOverlap && (
+                                        <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                          Multi-category overlap{alsoCited.length > 0 ? ` (${alsoCited[0]})` : ''}
+                                        </span>
+                                      )}
+                                    </div>
                                   </div>
                                 );
                               })}
@@ -1391,6 +1712,9 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
 
                           <div className="text-[11px] text-slate-500 font-medium pt-1">
                             Impacts <strong>{friction.affectedAgentsCount || friction.agentCount || 1}</strong> persona(s)
+                            {typeof friction.independentOccurrencesCount === 'number' && (
+                              <span> · <strong>{friction.independentOccurrencesCount}</strong> independent observation(s)</span>
+                            )}
                           </div>
                         </div>
                       ))
@@ -1456,7 +1780,7 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
 
                     {Array.isArray(reportResult.opinionEvolution.mindChangers) && reportResult.opinionEvolution.mindChangers.length > 0 ? (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {reportResult.opinionEvolution.mindChangers.slice(0, 4).map((mc: any, idx: number) => (
+                        {reportResult.opinionEvolution.mindChangers.map((mc: any, idx: number) => (
                           <div key={idx} className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2 text-xs">
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-slate-900">{mc.agentName} ({mc.role})</span>
@@ -1592,13 +1916,88 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                   </div>
                 </div>
 
+                {/* 8B. Market Analysis & Business Model Comparison */}
+                {reportResult.fullReport?.marketAnalysis && (
+                  <div className="scenara-card p-6 space-y-5">
+                    <div className="pb-3 border-b border-slate-100">
+                      <h3 className="text-sm font-bold text-slate-900">Market &amp; Business Model Analysis</h3>
+                      <p className="text-xs text-slate-600 mt-1">
+                        {reportResult.fullReport.marketAnalysis.interestVsPurchaseIntent}
+                      </p>
+                    </div>
+
+                    {reportResult.fullReport.marketAnalysis.evidenceBreakdown && (
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">Model Mentions</div>
+                          <div className="text-base font-extrabold text-slate-900 mt-0.5">
+                            {reportResult.fullReport.marketAnalysis.evidenceBreakdown.businessModelMentions}
+                          </div>
+                          <div className="text-[10px] text-slate-500">Topic references (not purchase)</div>
+                        </div>
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">Purchase Intent</div>
+                          <div className="text-base font-extrabold text-slate-900 mt-0.5">
+                            {reportResult.fullReport.marketAnalysis.evidenceBreakdown.purchaseIntentSignals}
+                          </div>
+                          <div className="text-[10px] text-slate-500">Conditional buy/adopt statements</div>
+                        </div>
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">Willingness to Pay</div>
+                          <div className="text-base font-extrabold text-slate-900 mt-0.5">
+                            {reportResult.fullReport.marketAnalysis.evidenceBreakdown.willingnessToPaySignals}
+                          </div>
+                          <div className="text-[10px] text-slate-500">Explicit price/budget signals</div>
+                        </div>
+                        <div className="p-3 rounded-lg bg-slate-50 border border-slate-200/80">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">Payment Commitments</div>
+                          <div className="text-base font-extrabold text-slate-900 mt-0.5">
+                            {reportResult.fullReport.marketAnalysis.evidenceBreakdown.actualPaymentCommitments}
+                          </div>
+                          <div className="text-[10px] text-slate-500">Synthetic simulation (none)</div>
+                        </div>
+                      </div>
+                    )}
+
+                    {Array.isArray(reportResult.fullReport.marketAnalysis.businessModelComparison) && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase bg-slate-50">
+                              <th className="py-2.5 px-4">Business Model</th>
+                              <th className="py-2.5 px-4">Model Mentions &amp; Assessment</th>
+                              <th className="py-2.5 px-4">Preferred Segments</th>
+                              <th className="py-2.5 px-4">Key Risks</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {reportResult.fullReport.marketAnalysis.businessModelComparison.map((bm: any) => (
+                              <tr key={bm.model}>
+                                <td className="py-3 px-4 font-bold text-slate-900 whitespace-nowrap">{bm.model}</td>
+                                <td className="py-3 px-4 text-slate-600">{bm.viabilityAssessment}</td>
+                                <td className="py-3 px-4 text-slate-700">{(bm.preferredBySegments || []).join(', ')}</td>
+                                <td className="py-3 px-4 text-slate-600">{bm.keyRisks}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* 9. Methodology & Model Limitations */}
                 <div className="scenara-card p-6 space-y-3 bg-slate-50/50">
                   <h4 className="text-xs font-bold text-slate-900 uppercase tracking-wider">
-                    Methodology &amp; Synthetic Limitations
+                    Confidence Score &amp; Synthetic Limitations
                   </h4>
+                  {reportResult.fullReport?.summary?.confidenceExplanation && (
+                    <p className="text-xs text-slate-700 font-medium leading-relaxed">
+                      {reportResult.fullReport.summary.confidenceExplanation}
+                    </p>
+                  )}
                   <p className="text-[11px] text-slate-500 leading-relaxed">
-                    This intelligence report is compiled from stochastic simulations of {activeAgents.length} synthetic personas initialized with demographic, psychometric, and ideological distributions under bounded scenario conditions. Real-world rollouts should accompany these findings with phased empirical piloting.
+                    This intelligence report is compiled from stochastic simulations of {activeAgents.length} synthetic personas initialized with demographic, psychometric, and ideological distributions under bounded scenario conditions. Synthetic persona agreement does not constitute real-world market validation.
                   </p>
                 </div>
               </div>

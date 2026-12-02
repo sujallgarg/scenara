@@ -57,6 +57,10 @@ export const OpinionShiftSchema = z.object({
   shiftedCategory: z.boolean(),
   fromStance: z.string(),
   toStance: z.string(),
+  argumentsEncounteredCount: z.number().int().nonnegative().optional(),
+  argumentsAcceptedCount: z.number().int().nonnegative().optional(),
+  argumentsRejectedCount: z.number().int().nonnegative().optional(),
+  changeExplanation: z.string().optional(),
   precedingInteractions: z.array(PrecedingInteractionSchema),
 });
 export type OpinionShift = z.infer<typeof OpinionShiftSchema>;
@@ -79,6 +83,8 @@ export const SampleQuoteSchema = z.object({
   quote: z.string(),
   roundNumber: z.number().int().min(1),
   interactionId: z.string().optional(),
+  isMultiCategoryOverlap: z.boolean().optional(),
+  alsoCitedInCategories: z.array(z.string()).optional(),
 });
 export type SampleQuote = z.infer<typeof SampleQuoteSchema>;
 
@@ -89,6 +95,7 @@ export const FrictionPointSchema = z.object({
   title: z.string(),
   severity: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']),
   occurrencesCount: z.number().int().nonnegative(),
+  independentOccurrencesCount: z.number().int().nonnegative().optional(),
   affectedAgentsCount: z.number().int().nonnegative(),
   sampleQuotes: z.array(SampleQuoteSchema),
 });
@@ -111,11 +118,17 @@ export type InfluencerMetric = z.infer<typeof InfluencerMetricSchema>;
 
 export const CommunityPolarizationSchema = z.object({
   communityId: z.number().int(),
+  clusterType: z.enum(['NETWORK_COMMUNITY', 'OPINION_CLUSTER']).optional(),
+  clusterName: z.string().optional(),
   memberCount: z.number().int().positive(),
   dominantArchetype: z.string(),
   averageSentiment: z.number().min(-1).max(1),
   internalConsensus: z.number().min(0).max(1),
+  internalConsensusFormula: z.string().optional(),
   ideologicalStance: z.string(),
+  sharedPriorities: z.array(z.string()).optional(),
+  mainDisagreements: z.array(z.string()).optional(),
+  interClusterRelationships: z.array(z.string()).optional(),
 });
 export type CommunityPolarization = z.infer<typeof CommunityPolarizationSchema>;
 
@@ -125,6 +138,11 @@ export const OpportunityOrRiskSchema = z.object({
   title: z.string(),
   description: z.string(),
   severityOrPotential: z.enum(['LOW', 'MEDIUM', 'HIGH']),
+  confidence: z.enum(['LOW', 'MEDIUM', 'HIGH']).optional(),
+  affectedAgentsCount: z.number().int().nonnegative().optional(),
+  relevantProfiles: z.array(z.string()).optional(),
+  sourceRounds: z.array(z.number().int().min(1)).optional(),
+  suggestedResponse: z.string().optional(),
   impactedSegment: z.string(),
   supportingEvidence: z.array(z.string()),
 });
@@ -156,6 +174,7 @@ export const IntelligenceReportSchema = z.object({
     executiveSummary: z.string(),
     primaryRecommendation: z.string(),
     confidenceScore: z.number().min(0).max(1),
+    confidenceExplanation: z.string().optional(),
   }),
 
   sentimentAnalytics: z.object({
@@ -172,12 +191,15 @@ export const IntelligenceReportSchema = z.object({
     consensusDelta: z.number(),
     polarizationIndex: z.number().min(0).max(1),
     polarizationTrend: z.enum(['INCREASING', 'DECREASING', 'STABLE']),
+    clusterDynamicsNote: z.string().optional(),
     communities: z.array(CommunityPolarizationSchema),
   }),
 
   opinionEvolution: z.object({
     totalMindChangers: z.number().int().nonnegative(),
+    unchangedCount: z.number().int().nonnegative().optional(),
     mindChangers: z.array(OpinionShiftSchema),
+    withinStanceSentimentShifts: z.array(OpinionShiftSchema).optional(),
     persuasionResisters: z.array(PersuasionResisterSchema),
     mostInfluentialInteractions: z.array(PrecedingInteractionSchema),
   }),
@@ -192,6 +214,65 @@ export const IntelligenceReportSchema = z.object({
 
   opportunitiesAndRisks: z.array(OpportunityOrRiskSchema),
   strategicRecommendations: z.array(StrategicRecommendationSchema),
+
+  metricDefinitions: z
+    .array(
+      z.object({
+        metric: z.string(),
+        value: z.string(),
+        denominator: z.string(),
+        scale: z.string(),
+        formula: z.string(),
+        insufficientEvidence: z.boolean(),
+      })
+    )
+    .optional(),
+
+  marketAnalysis: z
+    .object({
+      interestVsPurchaseIntent: z.string(),
+      evidenceBreakdown: z
+        .object({
+          businessModelMentions: z.number().int().nonnegative(),
+          purchaseIntentSignals: z.number().int().nonnegative(),
+          willingnessToPaySignals: z.number().int().nonnegative(),
+          actualPaymentCommitments: z.number().int().nonnegative(),
+          note: z.string(),
+        })
+        .optional(),
+      dimensions: z.array(
+        z.object({
+          dimension: z.string(),
+          assessment: z.string(),
+          evidenceCount: z.number().int().nonnegative(),
+          status: z.enum(['EVIDENCE_SUPPORTED', 'MIXED', 'INSUFFICIENT_EVIDENCE']),
+        })
+      ),
+      businessModelComparison: z
+        .array(
+          z.object({
+            model: z.string(),
+            viabilityAssessment: z.string(),
+            preferredBySegments: z.array(z.string()),
+            keyRisks: z.string(),
+            evidenceCount: z.number().int().nonnegative(),
+            mentionCount: z.number().int().nonnegative().optional(),
+            purchaseIntentCount: z.number().int().nonnegative().optional(),
+            willingnessToPayCount: z.number().int().nonnegative().optional(),
+            paymentCommitmentsCount: z.number().int().nonnegative().optional(),
+          })
+        )
+        .optional(),
+    })
+    .optional(),
+
+  auditReport: z
+    .object({
+      passed: z.boolean(),
+      checks: z.array(z.string()),
+      warnings: z.array(z.string()),
+    })
+    .optional(),
 
   methodologyAndLimitations: z.object({
     syntheticModelVersion: z.string(),

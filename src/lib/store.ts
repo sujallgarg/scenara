@@ -5,7 +5,13 @@ export interface UserProfile {
   name: string;
   email: string;
   plan: string;
-  credits: number;
+  freeIdeasRemaining: number;
+  paidPassesAvailable: number;
+  usedIdeasCount: number;
+  canSimulate: boolean;
+  hasCustomLlm?: boolean;
+  maxAgents?: number;
+  maxRounds?: number;
 }
 
 export interface SelectedAgent {
