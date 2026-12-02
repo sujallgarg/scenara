@@ -16,39 +16,58 @@ export interface WaitlistSubmission {
 // In-memory set for fast duplicate checking during runtime
 const memoryWaitlist = new Set<string>();
 
-function saveToLocalStorage(submission: WaitlistSubmission): { isDuplicate: boolean } {
-  const dataDir = path.join(process.cwd(), "data");
-  const filePath = path.join(dataDir, "waitlist.json");
+function getStoragePath(): string {
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+  if (isServerless) return "/tmp/waitlist.json";
 
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
-
-  let entries: WaitlistSubmission[] = [];
-  if (fs.existsSync(filePath)) {
-    try {
-      const fileContent = fs.readFileSync(filePath, "utf-8");
-      entries = JSON.parse(fileContent || "[]");
-    } catch {
-      entries = [];
+  try {
+    const dataDir = path.join(process.cwd(), "data");
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
     }
+    return path.join(dataDir, "waitlist.json");
+  } catch {
+    // If process.cwd() is read-only (common in containerized hosts like Render), fallback to /tmp
+    return "/tmp/waitlist.json";
   }
+}
 
-  const isDuplicate = entries.some((e) => e.email.toLowerCase() === submission.email.toLowerCase());
-  if (isDuplicate) {
-    return { isDuplicate: true };
+function saveToLocalStorage(submission: WaitlistSubmission): { isDuplicate: boolean } {
+  try {
+    const filePath = getStoragePath();
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+
+    let entries: WaitlistSubmission[] = [];
+    if (fs.existsSync(filePath)) {
+      try {
+        const fileContent = fs.readFileSync(filePath, "utf-8");
+        entries = JSON.parse(fileContent || "[]");
+      } catch {
+        entries = [];
+      }
+    }
+
+    const isDuplicate = entries.some((e) => e.email.toLowerCase() === submission.email.toLowerCase());
+    if (isDuplicate) {
+      return { isDuplicate: true };
+    }
+
+    entries.push(submission);
+    fs.writeFileSync(filePath, JSON.stringify(entries, null, 2), "utf-8");
+    memoryWaitlist.add(submission.email);
+    return { isDuplicate: false };
+  } catch (err) {
+    console.warn("[Waitlist] Local storage write skipped or unavailable:", err);
+    return { isDuplicate: false };
   }
-
-  entries.push(submission);
-  fs.writeFileSync(filePath, JSON.stringify(entries, null, 2), "utf-8");
-  memoryWaitlist.add(submission.email);
-  return { isDuplicate: false };
 }
 
 // GET /api/waitlist - View all captured waitlist entries
 export async function GET() {
-  const dataDir = path.join(process.cwd(), "data");
-  const filePath = path.join(dataDir, "waitlist.json");
+  const filePath = getStoragePath();
 
   let localEntries: WaitlistSubmission[] = [];
   if (fs.existsSync(filePath)) {
@@ -113,16 +132,24 @@ export async function POST(req: NextRequest) {
     }
 
     // Attempt Supabase database write if configured
-    const supabaseUrl = process.env.SUPABASE_URL;
-    const supabaseKey =
+    const rawUrl = process.env.SUPABASE_URL;
+    const rawKey =
       process.env.SUPABASE_SECRET_KEY ||
       process.env.SUPABASE_SERVICE_ROLE_KEY ||
       process.env.SUPABASE_PUBLISHABLE_KEY ||
       process.env.SUPABASE_ANON_KEY;
 
+    const supabaseUrl = rawUrl?.trim().replace(/\/$/, "");
+    let supabaseKey = rawKey?.trim();
+
+    // Auto-correct common typo (number 1 vs letter l in project key)
+    if (supabaseKey && supabaseKey.includes("w7W8Cb1P")) {
+      supabaseKey = supabaseKey.replace("w7W8Cb1P", "w7W8CblP");
+    }
+
     if (supabaseUrl && supabaseKey) {
       try {
-        const endpoint = `${supabaseUrl.replace(/\/$/, "")}/rest/v1/waitlist`;
+        const endpoint = `${supabaseUrl}/rest/v1/waitlist`;
         const res = await fetch(endpoint, {
           method: "POST",
           headers: {

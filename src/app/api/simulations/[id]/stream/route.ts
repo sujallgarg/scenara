@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthFromRequest } from '@/lib/auth';
 
-const POLL_INTERVAL_MS = 2000; // Poll DB every 2s
+const POLL_INTERVAL_MS = 1000; // Poll DB every 1s
 const HEARTBEAT_INTERVAL_MS = 15000; // Send heartbeat every 15s
 const MAX_DURATION_MS = 10 * 60 * 1000; // 10 min max stream duration
 
@@ -60,6 +60,9 @@ export async function GET(
       let lastRound = -1;
       let lastStatus = sim.status;
       let lastJobStatus: string | null = null;
+      let lastAgentsCount = -1;
+      let lastInteractionsCount = -1;
+      let lastPhase = '';
 
       const sendHeartbeat = () => {
         if (closed) return;
@@ -74,11 +77,23 @@ export async function GET(
       // Send initial state
       const initial = await prisma.simulation.findUnique({
         where: { id: simulationId },
-        include: { workerJob: true },
+        include: {
+          workerJob: true,
+          _count: { select: { agents: true, interactions: true } },
+        },
       });
       lastStatus = initial?.status ?? sim.status;
       lastJobStatus = initial?.workerJob?.status ?? null;
-      send('connected', { simulationId, status: initial?.status, currentRound: initial?.currentRound });
+      lastAgentsCount = initial?._count?.agents ?? 0;
+      lastInteractionsCount = initial?._count?.interactions ?? 0;
+      send('connected', {
+        simulationId,
+        status: initial?.status,
+        currentRound: initial?.currentRound,
+        totalRounds: initial?.totalRounds,
+        agentsInitialized: lastAgentsCount,
+        targetAgents: initial?.agentCount ?? sim.agentCount,
+      });
 
       const poll = async () => {
         if (closed) return;
@@ -92,12 +107,21 @@ export async function GET(
         try {
           const current = await prisma.simulation.findUnique({
             where: { id: simulationId },
-            include: {
-              workerJob: true,
+            select: {
+              status: true,
+              currentRound: true,
+              totalRounds: true,
+              agentCount: true,
+              workerJob: { select: { status: true, lastError: true } },
+              _count: { select: { agents: true, interactions: true } },
               rounds: {
-                where: { status: 'COMPLETED' },
                 orderBy: { roundNumber: 'desc' },
                 take: 1,
+                select: {
+                  roundNumber: true,
+                  status: true,
+                  _count: { select: { interactions: true } },
+                },
               },
             },
           });
@@ -109,17 +133,48 @@ export async function GET(
             return;
           }
 
-          // Send status update if something changed
-          const latestRound = current.rounds[0]?.roundNumber ?? -1;
+          const latestRoundObj = current.rounds[0];
+          const latestRound = latestRoundObj?.status === 'COMPLETED' ? latestRoundObj.roundNumber : current.currentRound;
           const currentJobStatus = current.workerJob?.status ?? null;
-          if (latestRound !== lastRound || current.status !== lastStatus || currentJobStatus !== lastJobStatus) {
+          const agentsInitialized = current._count?.agents ?? 0;
+          const totalInteractions = current._count?.interactions ?? 0;
+          const activeRoundNumber = latestRoundObj?.roundNumber ?? Math.min(current.totalRounds, current.currentRound + 1);
+          const interactionsInActiveRound = latestRoundObj?._count?.interactions ?? 0;
+
+          let phase = 'STARTING';
+          if (current.status === 'FAILED') phase = 'FAILED';
+          else if (current.status === 'COMPLETED') phase = 'COMPLETED';
+          else if (current.status === 'GENERATING_NETWORK' && agentsInitialized < current.agentCount) phase = 'INITIALIZING_AGENTS';
+          else if (current.status === 'GENERATING_NETWORK') phase = 'BUILDING_NETWORK';
+          else if (current.status === 'RUNNING' && current.currentRound >= current.totalRounds) phase = 'GENERATING_REPORT';
+          else if (current.status === 'RUNNING') phase = 'ROUND_ACTIVE';
+          else if (current.status === 'PAUSED') phase = 'PAUSED';
+
+          if (
+            latestRound !== lastRound ||
+            current.status !== lastStatus ||
+            currentJobStatus !== lastJobStatus ||
+            agentsInitialized !== lastAgentsCount ||
+            totalInteractions !== lastInteractionsCount ||
+            phase !== lastPhase
+          ) {
             lastRound = latestRound;
             lastStatus = current.status;
             lastJobStatus = currentJobStatus;
+            lastAgentsCount = agentsInitialized;
+            lastInteractionsCount = totalInteractions;
+            lastPhase = phase;
             send('update', {
               status: current.status,
               currentRound: current.currentRound,
               totalRounds: current.totalRounds,
+              activeRoundNumber,
+              agentsInitialized,
+              targetAgents: current.agentCount,
+              interactionsCompleted: interactionsInActiveRound,
+              totalInteractionsExpected: current.agentCount,
+              totalInteractions,
+              phase,
               jobStatus: currentJobStatus,
               lastError: current.workerJob?.lastError ?? null,
             });
