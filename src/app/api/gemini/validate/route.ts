@@ -1,7 +1,12 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
+import { getAuthFromRequest } from '@/lib/auth';
+import { apiError } from '@/lib/api-error';
 import { validateGeminiConnection, COST_ESTIMATES, RATE_LIMITS, MODELS } from '@/lib/gemini';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = getAuthFromRequest(req);
+  if (!auth) return apiError('Unauthorized', 401);
+
   const result = await validateGeminiConnection();
   return NextResponse.json({
     ...result,
