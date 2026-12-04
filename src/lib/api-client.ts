@@ -50,7 +50,9 @@ export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): 
       // Non-json error
     }
 
-    throw new Error(errorMsg);
+    const err = new Error(errorMsg) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
 
   return res.json();
