@@ -56,8 +56,12 @@ function CreateSimulationWizardInner() {
           setPopulationSize((prev) => Math.min(res.user.maxAgents ?? 15, prev));
           setRounds((prev) => Math.min(res.user.maxRounds ?? 2, prev));
         }
-      } catch {
-        router.replace('/login');
+      } catch (err: any) {
+        if (err?.status === 401 || err?.message?.toLowerCase().includes('unauthorized')) {
+          router.replace('/login');
+        } else {
+          setError(err?.message || 'Unable to verify session. Please refresh and try again.');
+        }
       }
     }
     verifySession();
