@@ -1,7 +1,16 @@
-import 'dotenv/config';
+import fs from 'node:fs';
+import path from 'node:path';
 import { claimNextJob, completeJob, failJob, recoverStalledJobs } from './lib/worker';
 import { prisma } from './lib/prisma';
 import { runSimulationOrchestrator } from './lib/simulation-engine';
+
+// Load local .env in development without requiring the external 'dotenv' package
+if (process.env.NODE_ENV !== 'production') {
+  const envPath = path.resolve(process.cwd(), '.env');
+  if (fs.existsSync(envPath) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(envPath);
+  }
+}
 
 const POLL_INTERVAL_MS = 1000;
 const RECOVERY_INTERVAL_MS = 5 * 60 * 1000; // Run recovery every 5 minutes
