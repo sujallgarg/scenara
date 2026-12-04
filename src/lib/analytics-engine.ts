@@ -62,13 +62,24 @@ export function calculateSentimentMetrics(sentiments: number[]): SentimentDistri
   // Polarization index: peaks when population splits into equal opposing factions with low neutral center
   const polarization = Math.min(1.0, 4.0 * pPos * pNeg * (1.0 - 0.5 * pNeu));
 
+  // Largest-remainder rounding in tenths of a percent so percentages always sum to 100.0%
+  const rawTenths = [pPos * 1000, pNeu * 1000, pNeg * 1000];
+  const flooredTenths = rawTenths.map((v) => Math.floor(v));
+  const remTenths = 1000 - (flooredTenths[0] + flooredTenths[1] + flooredTenths[2]);
+  const order = rawTenths
+    .map((v, idx) => ({ idx, frac: v - flooredTenths[idx] }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < remTenths; i++) {
+    flooredTenths[order[i % order.length].idx]++;
+  }
+
   return {
     supportiveCount: supportive,
-    supportivePct: Math.round(pPos * 1000) / 10,
+    supportivePct: flooredTenths[0] / 10,
     neutralCount: neutral,
-    neutralPct: Math.round(pNeu * 1000) / 10,
+    neutralPct: flooredTenths[1] / 10,
     opposedCount: opposed,
-    opposedPct: Math.round(pNeg * 1000) / 10,
+    opposedPct: flooredTenths[2] / 10,
     averageSentiment: Math.round(avg * 100) / 100,
     variance: Math.round(variance * 1000) / 1000,
     standardDeviation: Math.round(stdDev * 1000) / 1000,

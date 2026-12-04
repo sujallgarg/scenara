@@ -37,6 +37,7 @@ interface BillingResponse {
     totalSpentUsd: number;
     pricePerIdeaUsd: number;
     canSimulate: boolean;
+    dodoEnabled?: boolean;
     transactions: Transaction[];
   };
 }
@@ -56,6 +57,7 @@ function BillingPageInner() {
   const [paidPasses, setPaidPasses] = useState<number>(user?.paidPassesAvailable ?? 0);
   const [totalSpentUsd, setTotalSpentUsd] = useState<number>(0);
   const [usedIdeasCount, setUsedIdeasCount] = useState<number>(user?.usedIdeasCount ?? 0);
+  const [dodoEnabled, setDodoEnabled] = useState<boolean>(false);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
 
   const loadBilling = useCallback(async () => {
@@ -67,19 +69,36 @@ function BillingPageInner() {
         setPaidPasses(res.billing.paidPassesAvailable);
         setTotalSpentUsd(res.billing.totalSpentUsd ?? 0);
         setUsedIdeasCount(res.billing.usedIdeasCount);
-        setTransactions(res.billing.transactions || []);
+        setDodoEnabled(Boolean(res.billing.dodoEnabled));
+        const txList = res.billing.transactions || [];
+        setTransactions(txList);
 
-        const openPending = (res.billing.transactions || []).find((t) => t.status === 'PENDING');
-        if (openPending) {
-          setPendingTxId(openPending.id);
-          setPaymentStatus((prev) => (prev === 'IDLE' ? 'PENDING' : prev));
+        const txIdParam = searchParams.get('txId');
+        const trackedTx = txIdParam ? txList.find((t) => t.id === txIdParam) : null;
+        if (trackedTx) {
+          setPendingTxId(trackedTx.status === 'PENDING' ? trackedTx.id : null);
+          if (trackedTx.status === 'SETTLED') {
+            setPaymentStatus('SETTLED');
+            setMessage(`Payment completed ($${trackedTx.amountUsd}) — your Idea Pass has been unlocked.`);
+            setError(null);
+          } else if (trackedTx.status === 'FAILED') {
+            setPaymentStatus('FAILED');
+            setError('Payment failed or was cancelled — no money was charged and no Idea Passes were added.');
+          }
         } else {
-          setPendingTxId(null);
+          const openPending = txList.find((t) => t.status === 'PENDING');
+          if (openPending) {
+            setPendingTxId(openPending.id);
+            setPaymentStatus((prev) => (prev === 'IDLE' ? 'PENDING' : prev));
+          } else {
+            setPendingTxId(null);
+          }
         }
 
-        if (user) {
+        const currentUser = useAppStore.getState().user;
+        if (currentUser) {
           setUser({
-            ...user,
+            ...currentUser,
             plan: res.billing.plan,
             freeIdeasRemaining: res.billing.freeRemaining,
             paidPassesAvailable: res.billing.paidPassesAvailable,
@@ -98,26 +117,58 @@ function BillingPageInner() {
     } finally {
       setLoading(false);
     }
-  }, [router, setUser, user]);
+  }, [router, setUser, searchParams]);
 
   useEffect(() => {
     loadBilling();
   }, [loadBilling]);
 
-  // Reflect external payment gateway callback query params (?payment=success|pending|failed)
+  // Reflect external payment gateway callback query params (Dodo Payments ?status=... or ?payment=...)
   useEffect(() => {
     const p = searchParams.get('payment');
+    const dodoStatus = searchParams.get('status');
+    const txIdParam = searchParams.get('txId');
+
     if (p === 'success' || p === 'completed') {
       setPaymentStatus('SETTLED');
       setMessage('Payment completed — your Idea Pass has been added and is ready to simulate.');
-    } else if (p === 'pending') {
+    } else if (dodoStatus === 'succeeded') {
+      setPaymentStatus((prev) => (prev === 'SETTLED' ? 'SETTLED' : 'PENDING'));
+      setMessage((prev) =>
+        prev || 'Dodo Payments checkout submitted — confirming webhook settlement and unlocking your Idea Pass...'
+      );
+      if (txIdParam) setPendingTxId(txIdParam);
+    } else if (p === 'pending' || dodoStatus === 'processing') {
       setPaymentStatus('PENDING');
       setMessage('Payment is in progress. Your Idea Pass will unlock as soon as payment settles.');
-    } else if (p === 'failed' || p === 'cancelled') {
+    } else if (p === 'failed' || p === 'cancelled' || dodoStatus === 'failed' || dodoStatus === 'cancelled') {
       setPaymentStatus('FAILED');
       setError('Payment failed or was cancelled — no money was charged and no Idea Passes were added.');
+      if (txIdParam) {
+        apiFetch('/api/billing', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'fail_payment', txId: txIdParam, reason: 'Dodo Payments checkout cancelled or failed' }),
+        })
+          .then(() => loadBilling())
+          .catch(() => {});
+      }
     }
-  }, [searchParams]);
+  }, [searchParams, loadBilling]);
+
+  // Auto-poll while waiting for Dodo webhook settlement
+  useEffect(() => {
+    if (!dodoEnabled || paymentStatus !== 'PENDING') return;
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (attempts > 12) {
+        clearInterval(timer);
+        return;
+      }
+      loadBilling();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [dodoEnabled, paymentStatus, loadBilling]);
 
   const handleStartPayment = async (quantity: number) => {
     setPurchasing(true);
@@ -125,6 +176,21 @@ function BillingPageInner() {
     setMessage(null);
     setPaymentStatus('PENDING');
     try {
+      if (dodoEnabled) {
+        const checkout = await apiFetch<{
+          checkoutUrl: string;
+          sessionId: string;
+          txId: string;
+          totalUsd: number;
+        }>('/api/billing/dodo/checkout', {
+          method: 'POST',
+          body: JSON.stringify({ quantity }),
+        });
+        setPendingTxId(checkout.txId);
+        window.location.href = checkout.checkoutUrl;
+        return;
+      }
+
       const pending = await apiFetch<{
         status: 'PENDING';
         txId: string;
@@ -221,13 +287,23 @@ function BillingPageInner() {
             </div>
             {pendingTxId && !purchasing && (
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleConfirmPending(pendingTxId)}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700"
-                >
-                  Complete Payment
-                </button>
+                {dodoEnabled ? (
+                  <button
+                    type="button"
+                    onClick={() => loadBilling()}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700"
+                  >
+                    Refresh Status
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleConfirmPending(pendingTxId)}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold hover:bg-emerald-700"
+                  >
+                    Complete Payment
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleFailPending(pendingTxId)}
@@ -320,7 +396,8 @@ function BillingPageInner() {
                 $5 <span className="text-xs font-medium text-slate-500">/ idea</span>
               </div>
               <p className="text-xs text-slate-500">
-                No subscriptions or credit math. Pay $5 only when you test a new idea.
+                No subscriptions or credit math. Pay $5 only when you test a new idea
+                {dodoEnabled ? ' via Dodo Payments.' : '.'}
               </p>
             </div>
             <div className="pt-4 mt-4 border-t border-slate-100 flex gap-2">
@@ -388,7 +465,10 @@ function BillingPageInner() {
                     return (
                       <tr key={tx.id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="py-3.5 px-6 text-slate-500 whitespace-nowrap">
-                          {new Date(tx.createdAt).toLocaleDateString()}
+                          {new Date(tx.createdAt).toLocaleString([], {
+                            dateStyle: 'medium',
+                            timeStyle: 'short',
+                          })}
                         </td>
                         <td className="py-3.5 px-6 font-medium text-slate-700 whitespace-nowrap">
                           {tx.userName || user?.name || '—'}

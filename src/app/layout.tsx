@@ -6,7 +6,7 @@ import { getSiteUrl } from '@/lib/seo';
 const siteUrl = getSiteUrl();
 const defaultTitle = 'Scenara — AI Multi-Agent Market & Startup Simulation Platform';
 const defaultDescription =
-  'Test your startup idea, pricing, or product strategy before you build it. Simulate 30 diverse AI personas debating across 3 rounds to uncover risks, objections, and market sentiment.';
+  'Test your startup idea, pricing, or product strategy before you build it. Simulate 15 to 100 diverse AI personas debating across multiple rounds to uncover risks, objections, and market sentiment.';
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -86,11 +86,20 @@ const jsonLd = {
       operatingSystem: 'Web',
       url: siteUrl,
       description: defaultDescription,
-      offers: {
-        '@type': 'Offer',
-        price: '0',
-        priceCurrency: 'USD',
-      },
+      offers: [
+        {
+          '@type': 'Offer',
+          name: 'First Idea Simulation (Free)',
+          price: '0',
+          priceCurrency: 'USD',
+        },
+        {
+          '@type': 'Offer',
+          name: 'Idea Simulation Pass',
+          price: '5.00',
+          priceCurrency: 'USD',
+        },
+      ],
     },
   ],
 };

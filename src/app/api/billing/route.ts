@@ -12,6 +12,7 @@ import {
   failPassPayment,
   IDEA_PRICE_USD,
 } from '@/lib/billing';
+import { isDodoPaymentsConfigured } from '@/lib/dodopayments';
 
 const BillingPostSchema = z.object({
   action: z
@@ -60,6 +61,7 @@ export async function GET(req: NextRequest) {
       totalSpentUsd: entitlement.totalSpentUsd,
       pricePerIdeaUsd: IDEA_PRICE_USD,
       canSimulate: entitlement.canSimulate,
+      dodoEnabled: isDodoPaymentsConfigured(),
       transactions,
     },
   });
@@ -77,6 +79,16 @@ export async function POST(req: NextRequest) {
     }
 
     const { action, quantity = 1, txId, reason } = parsed.data;
+    const dodoConfigured = isDodoPaymentsConfigured();
+
+    // When Dodo Payments is configured, direct client-side settlement/purchase is disabled
+    // so passes can only be credited via verified Dodo webhook settlement.
+    if (dodoConfigured && (action === 'purchase' || action === 'confirm_payment')) {
+      return apiError(
+        'Direct payment confirmation is disabled when Dodo Payments is active. Complete checkout via Dodo Payments.',
+        403
+      );
+    }
 
     if (action === 'create_pending') {
       const pending = await createPendingPassPayment({

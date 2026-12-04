@@ -317,12 +317,13 @@ export async function settlePassPayment(params: {
         ideaPasses: { increment: quantity },
         totalSpentUsd: { increment: serverTotalUsd },
       },
-      select: { ideaPasses: true, totalSpentUsd: true },
+      select: { ideaPasses: true, totalSpentUsd: true, name: true },
     });
 
     await tx.passTransaction.update({
       where: { id: record.id },
       data: {
+        userName: updatedUser.name,
         passesAfter: updatedUser.ideaPasses,
         amountUsd: serverTotalUsd,
         description: `Purchased ${quantity} Idea Simulation ${quantity === 1 ? 'Pass' : 'Passes'} ($${serverTotalUsd})`,

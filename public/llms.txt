@@ -1,0 +1,31 @@
+# Scenara
+
+> AI Multi-Agent Market & Startup Simulation Platform — "Before You Build It, Test It."
+
+Scenara helps founders, product teams, and strategists stress-test startup ideas, pricing models, and product strategies before writing code or spending marketing budget. Instead of relying on a single AI opinion, Scenara generates a diverse society of synthetic personas that debate across multiple deliberation rounds and produces an evidence-backed intelligence report.
+
+## Core Features
+- **Synthetic Society Generation**: Generates distinct AI personas with unique demographics, psychometrics, budgets, risk tolerance, and initial stances tailored to the user's domain and target audience.
+- **Multi-Round Deliberation**: Personas interact, challenge assumptions, form social network clusters, and update beliefs only when persuaded by counter-arguments.
+- **Evidence-Backed Intelligence Reports**: Computes stance distributions (`Supportive >= +0.20`, `Neutral`, `Opposed <= -0.20`), consensus vs. polarization indices, mind-changer tracking (core stance changes only), objection/friction categories with traceable persona quotes, and domain-specific business-model analysis.
+- **Automated Consistency Auditing**: Validates that percentages, agent counts, mind-changer counts, cluster totals, persona identities, and executive summaries agree with underlying simulation records.
+- **Bring Your Own LLM (BYO-LLM)**: Supports OpenAI-compatible (including Groq/OpenRouter), Anthropic, and Google Gemini APIs with AES-256-GCM encrypted key storage.
+
+## Pricing & Limits
+- **First Idea Simulation**: Free (`$0`)
+- **Additional Idea Passes**: `$5 USD` flat per idea (no subscriptions required; automatically refunded if a simulation fails). Checkout is powered by Dodo Payments.
+- **Beta Default Tier**: Up to `15` agents and `2` deliberation rounds.
+- **Custom BYO-LLM Tier**: Up to `100` agents and `3` deliberation rounds when using your own verified API key in Settings.
+
+## Methodology & Limitations
+- All confidence scores (e.g., `45% Consensus + 30% Normalized Agent Scale + 20% Normalized Round Depth`, bounded `[0.25, 0.95]`) measure **internal synthetic simulation consistency**, NOT real-world market validation.
+- Business-model mentions, conditional purchase intent, explicit willingness-to-pay signals, and actual payment commitments (`0` in synthetic runs) are reported separately so conceptual interest is never conflated with proven willingness to pay.
+
+## Public Pages
+- Home: /
+- Register: /register
+- Log In: /login
+- Privacy Policy: /privacy
+- Terms of Service: /terms
+- Sitemap: /sitemap.xml
+- Robots: /robots.txt

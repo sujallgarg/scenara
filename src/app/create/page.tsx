@@ -21,6 +21,12 @@ import {
 import Header from '@/components/Header';
 import { useAppStore } from '@/lib/store';
 import { apiFetch } from '@/lib/api-client';
+import {
+  SimulationStep1Schema,
+  SimulationStep2Schema,
+  SimulationStep3Schema,
+  SimulationFormSchema,
+} from '@/lib/validation';
 
 type SimulationType = 'product' | 'policy' | 'market' | 'other';
 
@@ -175,9 +181,34 @@ function CreateSimulationWizardInner() {
 
   const handleContinue = () => {
     setError(null);
-    if (step === 1 && scenarioPrompt.trim().length < 10) {
-      setError('Please describe your scenario in at least 10 characters before continuing.');
-      return;
+    if (step === 1) {
+      const check = SimulationStep1Schema.safeParse({
+        scenarioPrompt,
+        additionalDetails,
+        simulationType,
+      });
+      if (!check.success) {
+        setError(check.error.errors[0].message);
+        return;
+      }
+    } else if (step === 2) {
+      const check = SimulationStep2Schema.safeParse({
+        domain,
+        audienceDescription,
+      });
+      if (!check.success) {
+        setError(check.error.errors[0].message);
+        return;
+      }
+    } else if (step === 3) {
+      const check = SimulationStep3Schema.safeParse({
+        agentCount: populationSize,
+        totalRounds: rounds,
+      });
+      if (!check.success) {
+        setError(check.error.errors[0].message);
+        return;
+      }
     }
     setStep(step + 1);
   };
@@ -187,16 +218,23 @@ function CreateSimulationWizardInner() {
     setError(null);
 
     try {
-      const trimmedPrompt = scenarioPrompt.trim();
-      if (trimmedPrompt.length < 10) {
-        setError('Please describe your idea or scenario in at least 10 characters.');
+      const formCheck = SimulationFormSchema.safeParse({
+        scenarioPrompt,
+        additionalDetails,
+        simulationType,
+        domain,
+        audienceDescription,
+        agentCount: populationSize,
+        totalRounds: rounds,
+      });
+      if (!formCheck.success) {
+        setError(formCheck.error.errors[0].message);
         setLoading(false);
         return;
       }
 
-      const selectedTypeTitle =
-        simulationTypes.find((t) => t.id === simulationType)?.title || 'General';
-      const resolvedDomain = domain.trim() || selectedTypeTitle;
+      const trimmedPrompt = formCheck.data.scenarioPrompt;
+      const resolvedDomain = formCheck.data.domain;
       const combinedPrompt = buildCombinedScenarioPrompt();
 
       const res = await apiFetch<{ simulation: { id: string } }>('/api/simulations', {
@@ -385,10 +423,12 @@ function CreateSimulationWizardInner() {
               <div className="space-y-4">
                 <div>
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
-                    Domain &amp; Vertical <span className="font-normal normal-case text-slate-400">(Optional)</span>
+                    Domain &amp; Vertical <span className="text-rose-500">*</span>
                   </label>
                   <input
                     type="text"
+                    required
+                    maxLength={500}
                     value={domain}
                     onChange={(e) => setDomain(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
@@ -398,14 +438,16 @@ function CreateSimulationWizardInner() {
 
                 <div>
                   <label className="text-xs font-bold uppercase tracking-wider text-slate-500 block mb-1.5">
-                    Demographic Distribution &amp; Context <span className="font-normal normal-case text-slate-400">(Optional)</span>
+                    Demographic Distribution &amp; Context <span className="text-rose-500">*</span>
                   </label>
                   <textarea
                     rows={3}
+                    required
+                    maxLength={3000}
                     value={audienceDescription}
                     onChange={(e) => setAudienceDescription(e.target.value)}
                     className="w-full p-3.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-none"
-                    placeholder="Describe age groups, income levels, professional backgrounds, and cultural leanings..."
+                    placeholder="Describe age groups, income levels, professional backgrounds, and cultural leanings (min 10 chars)..."
                   />
                 </div>
 

@@ -118,32 +118,62 @@ describe('Pay-Per-Idea Billing (1 Free Idea, then $5/Idea)', () => {
     assert.equal(ent.paidPassesAvailable, 1);
   });
 
-  it('GET and POST /api/billing return and update idea passes', async () => {
-    const postReq = new NextRequest('http://localhost:3000/api/billing', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${userAToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ quantity: 2 }),
-    });
-    const postRes = await billingPostHandler(postReq);
-    assert.equal(postRes.status, 200);
-    const postData = await postRes.json();
-    assert.equal(postData.totalUsd, 10);
+  it('GET and POST /api/billing return and update idea passes (local mode) and block direct purchase when Dodo is active', async () => {
+    const prevKey = process.env.DODO_PAYMENTS_API_KEY;
+    const prevProd = process.env.DODO_PAYMENTS_PRODUCT_ID;
+    try {
+      // Verify Dodo guard blocks direct client purchase when configured
+      process.env.DODO_PAYMENTS_API_KEY = 'test-dodo-key';
+      process.env.DODO_PAYMENTS_PRODUCT_ID = 'pdt_test';
+      const blockedReq = new NextRequest('http://localhost:3000/api/billing', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${userAToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ quantity: 2 }),
+      });
+      const blockedRes = await billingPostHandler(blockedReq);
+      assert.equal(blockedRes.status, 403);
 
-    const getReq = new NextRequest('http://localhost:3000/api/billing', {
-      headers: { Authorization: `Bearer ${userAToken}` },
-    });
-    const getRes = await billingGetHandler(getReq);
-    assert.equal(getRes.status, 200);
-    const getData = await getRes.json();
-    assert.equal(getData.billing.pricePerIdeaUsd, 5);
-    assert.equal(getData.billing.paidPassesAvailable, 3);
-    assert.equal(getData.billing.totalSpentUsd, 15);
+      // Local fallback mode (when Dodo is not configured)
+      process.env.DODO_PAYMENTS_API_KEY = '';
+      process.env.DODO_PAYMENTS_PRODUCT_ID = '';
+
+      const postReq = new NextRequest('http://localhost:3000/api/billing', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${userAToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ quantity: 2 }),
+      });
+      const postRes = await billingPostHandler(postReq);
+      assert.equal(postRes.status, 200);
+      const postData = await postRes.json();
+      assert.equal(postData.totalUsd, 10);
+
+      const getReq = new NextRequest('http://localhost:3000/api/billing', {
+        headers: { Authorization: `Bearer ${userAToken}` },
+      });
+      const getRes = await billingGetHandler(getReq);
+      assert.equal(getRes.status, 200);
+      const getData = await getRes.json();
+      assert.equal(getData.billing.pricePerIdeaUsd, 5);
+      assert.equal(getData.billing.paidPassesAvailable, 3);
+      assert.equal(getData.billing.totalSpentUsd, 15);
+    } finally {
+      process.env.DODO_PAYMENTS_API_KEY = prevKey;
+      process.env.DODO_PAYMENTS_PRODUCT_ID = prevProd;
+    }
   });
 
   it('handles PENDING, FAILED, and idempotent SETTLED payment states securely', async () => {
+    const prevKey = process.env.DODO_PAYMENTS_API_KEY;
+    const prevProd = process.env.DODO_PAYMENTS_PRODUCT_ID;
+    process.env.DODO_PAYMENTS_API_KEY = '';
+    process.env.DODO_PAYMENTS_PRODUCT_ID = '';
+    try {
     // 1. Reject invalid quantity (0 or >20)
     const badReq = new NextRequest('http://localhost:3000/api/billing', {
       method: 'POST',
@@ -205,5 +235,9 @@ describe('Pay-Per-Idea Billing (1 Free Idea, then $5/Idea)', () => {
     assert.equal(failData.status, 'FAILED');
     assert.equal(failData.paidPassesAvailable, 5);
     assert.equal(failData.totalSpentUsd, 25);
+    } finally {
+      process.env.DODO_PAYMENTS_API_KEY = prevKey;
+      process.env.DODO_PAYMENTS_PRODUCT_ID = prevProd;
+    }
   });
 });

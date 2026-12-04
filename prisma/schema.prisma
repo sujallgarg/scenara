@@ -55,6 +55,7 @@ model Simulation {
   parameters        String               @default("{\"volatility\":0.35,\"clusteringCoefficient\":0.6,\"polarizationThreshold\":0.5}") // JSON string
   priceUsd          Int                  @default(0) // 0 for 1st free idea, 5 for paid idea
   paymentAuthorized Boolean              @default(false)
+  rerunCount        Int                  @default(0) // Max 1 free re-run per simulation
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 

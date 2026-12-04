@@ -98,6 +98,9 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
   const [interactionsCompleted, setInteractionsCompleted] = useState<number>(0);
   const [totalInteractionsExpected, setTotalInteractionsExpected] = useState<number>(30);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [rerunCount, setRerunCount] = useState<number>(0);
+  const [rerunning, setRerunning] = useState<boolean>(false);
+  const [rerunError, setRerunError] = useState<string | null>(null);
 
   // Synchronize active tab from URL search parameters if provided (?tab=report, ?tab=analytics, etc.)
   useEffect(() => {
@@ -128,6 +131,7 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
         setCurrentRound(sim.currentRound || 0);
         setTargetAgents(sim.agentCount || 30);
         setAgentsInitialized(sim.agents?.length || 0);
+        setRerunCount(sim.rerunCount ?? 0);
         setLastError(sim.workerJob?.lastError || null);
         setRawRounds(sim.rounds || []);
         const latestR = sim.rounds?.[sim.rounds.length - 1];
@@ -525,6 +529,31 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
     }
   };
 
+  const handleRerun = async () => {
+    setRerunning(true);
+    setRerunError(null);
+    try {
+      const res = await apiFetch<{
+        restarted: boolean;
+        rerunCount: number;
+      }>(`/api/simulations/${simulationId}/rerun`, { method: 'POST' });
+
+      setRerunCount(res.rerunCount ?? rerunCount + 1);
+      setMessages([]);
+      setReportResult(null);
+      setRawRounds([]);
+      setCurrentRound(0);
+      setInteractionsCompleted(0);
+      setIsRunning(true);
+      setSimStatus('RUNNING');
+      setTimeout(() => fetchSimulation(true, false), 1000);
+    } catch (err: any) {
+      setRerunError(err?.message || 'Failed to re-run simulation');
+    } finally {
+      setRerunning(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 print:bg-white flex flex-col">
       {activeTab !== 'report' && (
@@ -538,7 +567,29 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
             }}
             subtitle={`Simulation #${simulationId.slice(0, 8)} • Round ${currentRound} of ${totalRounds}`}
             actions={
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {!isRunning && ['COMPLETED', 'FAILED', 'PAUSED'].includes(simStatus) && (
+                  <button
+                    type="button"
+                    onClick={handleRerun}
+                    disabled={rerunning}
+                    title={
+                      rerunCount === 0
+                        ? '1 free re-run available for this simulation'
+                        : 'Free re-run already used — requires 1 Idea Pass ($5)'
+                    }
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors bg-white text-slate-700 hover:bg-slate-100 border border-slate-200 disabled:opacity-50"
+                  >
+                    <RotateCcw className={`w-3.5 h-3.5 ${rerunning ? 'animate-spin' : ''}`} />
+                    <span>
+                      {rerunning
+                        ? 'Re-running...'
+                        : rerunCount === 0
+                          ? 'Re-run (1 Free)'
+                          : 'Re-run ($5 Pass)'}
+                    </span>
+                  </button>
+                )}
                 <button
                   onClick={toggleSimulation}
                   className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
@@ -553,6 +604,18 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
               </div>
             }
           />
+
+          {rerunError && (
+            <div className="mx-8 mt-3 p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-3 text-xs text-rose-800">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                <span>{rerunError}</span>
+              </div>
+              <Link href="/billing" className="font-bold text-rose-900 underline whitespace-nowrap">
+                Buy Idea Pass ($5)
+              </Link>
+            </div>
+          )}
 
           {/* Tab Navigation matching approved UI */}
           <div className="bg-white border-b border-slate-200 px-8">
