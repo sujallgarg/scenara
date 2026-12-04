@@ -1,3 +1,0 @@
--- AlterTable
-ALTER TABLE "SimulationResult" ADD COLUMN     "fullReport" TEXT,
-ADD COLUMN     "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;

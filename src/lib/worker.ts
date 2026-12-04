@@ -27,16 +27,12 @@ export async function enqueueSimulation(simulationId: string): Promise<string> {
  * Claim a QUEUED job for processing. Returns null if no jobs are available.
  * Uses an atomic update to prevent double-processing.
  */
-export async function claimNextJob(preferredSimulationId?: string): Promise<{ jobId: string; simulationId: string } | null> {
-  // Prefer the requested simulationId if provided, otherwise claim the oldest queued job
-  const job = preferredSimulationId
-    ? await prisma.workerJob.findFirst({
-        where: { simulationId: preferredSimulationId, status: 'QUEUED' },
-      })
-    : await prisma.workerJob.findFirst({
-        where: { status: 'QUEUED' },
-        orderBy: { createdAt: 'asc' },
-      });
+export async function claimNextJob(): Promise<{ jobId: string; simulationId: string } | null> {
+  // Find the oldest queued job
+  const job = await prisma.workerJob.findFirst({
+    where: { status: 'QUEUED' },
+    orderBy: { createdAt: 'asc' },
+  });
   if (!job) return null;
 
   // Atomically claim it - only succeeds if still QUEUED
@@ -67,17 +63,7 @@ export async function failJob(jobId: string, error: string): Promise<void> {
   const job = await prisma.workerJob.findUnique({ where: { id: jobId } });
   if (!job) return;
 
-  const lower = error.toLowerCase();
-  const isFatalNonRetryable =
-    error.includes('Gemini API quota exhausted') ||
-    error.includes('exceeded your current quota') ||
-    error.includes('Quota exceeded') ||
-    lower.includes('api_key is required') ||
-    lower.includes('invalid_api_key') ||
-    lower.includes('limit exceeded') ||
-    lower.includes('not found');
-
-  if (!isFatalNonRetryable && job.attempts < job.maxAttempts) {
+  if (job.attempts < job.maxAttempts) {
     // Requeue for retry
     await prisma.workerJob.update({
       where: { id: jobId },
@@ -90,21 +76,10 @@ export async function failJob(jobId: string, error: string): Promise<void> {
       where: { id: jobId },
       data: { status: 'FAILED', lastError: error, completedAt: new Date() },
     });
-    const sim = await prisma.simulation.update({
+    await prisma.simulation.update({
       where: { id: job.simulationId },
       data: { status: 'FAILED' },
-      select: { userId: true, paymentAuthorized: true },
     });
-    
-    // Automatically restore free allowance or $5 idea pass if simulation failed
-    if (sim?.paymentAuthorized) {
-      const { refundIdeaPassIfNeeded } = await import('./billing');
-      await refundIdeaPassIfNeeded({
-        userId: sim.userId,
-        simulationId: job.simulationId,
-        reason: `Automated refund after worker execution failure: ${error}`,
-      });
-    }
     console.log(`[worker] Job ${jobId} permanently failed after ${job.attempts} attempts: ${error}`);
   }
 }

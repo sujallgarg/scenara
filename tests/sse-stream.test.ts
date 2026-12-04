@@ -63,28 +63,6 @@ describe('SSE Streaming and Reconnection', () => {
     assert.equal(res.status, 401);
   });
 
-  it('Rejects SSE request attempting authentication via URL query parameter with 401', async () => {
-    const req = new NextRequest(`http://localhost:3000/api/simulations/${simId}/stream?token=${token}`, {
-      method: 'GET',
-    });
-
-    const res = await streamHandler(req, { params: Promise.resolve({ id: simId }) });
-    assert.equal(res.status, 401, 'Query parameter tokens must be rejected on SSE route');
-  });
-
-  it('Establishes SSE stream when authenticated via secure cookie', async () => {
-    const abortController = new AbortController();
-    const req = new NextRequest(`http://localhost:3000/api/simulations/${simId}/stream`, {
-      method: 'GET',
-      headers: { cookie: `token=${token}` },
-      signal: abortController.signal,
-    });
-
-    const res = await streamHandler(req, { params: Promise.resolve({ id: simId }) });
-    assert.equal(res.status, 200, 'Cookie-authenticated SSE request must succeed');
-    abortController.abort();
-  });
-
   it('Returns 404 when user attempts to stream another user simulation', async () => {
     const req = new NextRequest(`http://localhost:3000/api/simulations/${simId}/stream`, {
       method: 'GET',

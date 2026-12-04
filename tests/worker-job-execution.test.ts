@@ -31,7 +31,7 @@ describe('Background Worker Execution and Recovery', () => {
         userId,
         title: 'Background Worker Test Sim',
         scenarioPrompt: 'Simulating product launch under high market volatility',
-        domain: 'Test',
+        domain: 'Market Strategy',
         status: 'DRAFT',
       },
     });
@@ -62,12 +62,12 @@ describe('Background Worker Execution and Recovery', () => {
   });
 
   it('Claims job atomically preventing concurrent double processing', async () => {
-    const claimed1 = await claimNextJob(simId);
+    const claimed1 = await claimNextJob();
     assert.ok(claimed1, 'First worker claims the job');
     assert.equal(claimed1!.simulationId, simId);
 
     // Second worker attempting claim immediately gets null because job is now RUNNING
-    const claimed2 = await claimNextJob(simId);
+    const claimed2 = await claimNextJob();
     assert.equal(claimed2, null, 'Second worker should find no available QUEUED jobs');
 
     const job = await prisma.workerJob.findUnique({ where: { id: claimed1!.jobId } });
@@ -89,12 +89,12 @@ describe('Background Worker Execution and Recovery', () => {
 
   it('Permanently fails job and marks simulation FAILED after max attempts', async () => {
     // Attempt 2
-    const claim2 = await claimNextJob(simId);
+    const claim2 = await claimNextJob();
     assert.ok(claim2);
     await failJob(claim2!.jobId, 'Attempt 2 failed');
 
     // Attempt 3
-    const claim3 = await claimNextJob(simId);
+    const claim3 = await claimNextJob();
     assert.ok(claim3);
     await failJob(claim3!.jobId, 'Final attempt 3 failed');
 
@@ -138,9 +138,7 @@ describe('Background Worker Execution and Recovery', () => {
       method: 'POST',
       headers: {
         'x-worker-secret': process.env.WORKER_SECRET || 'dev-worker-secret',
-        'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ simulationId: simId }),
     });
 
     const res = await workerPostHandler(req);
@@ -151,7 +149,7 @@ describe('Background Worker Execution and Recovery', () => {
     assert.equal(data.simulationId, simId);
 
     const updatedSim = await prisma.simulation.findUnique({ where: { id: simId } });
-    assert.ok(['READY', 'COMPLETED'].includes(updatedSim?.status || ''));
+    assert.equal(updatedSim?.status, 'READY');
   });
 
   it('POST /api/worker rejects request without valid secret with 403', async () => {

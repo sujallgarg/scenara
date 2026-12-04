@@ -17,8 +17,7 @@ export type RelationshipType =
   | 'ADVERSARY'
   | 'INFLUENCER_FOLLOWER'
   | 'COLLEAGUE'
-  | 'ACQUAINTANCE'
-  | 'MENTOR_PROTEGE';
+  | 'ACQUAINTANCE';
 
 export interface AgentDemographics {
   age: number;
@@ -51,9 +50,6 @@ export interface SynthesizedAgent {
   archetype: string;
   demographics: AgentDemographics;
   psychometrics: AgentPsychometrics;
-  beliefs: string[];
-  motivations: string[];
-  goals: string[];
   baselineSentiment: number;
   currentSentiment: number;
   currentStance: string;
@@ -69,10 +65,6 @@ export interface SynthesizedEdge {
   relationshipType: RelationshipType;
   weight: number;
   trustScore: number;
-  influenceStrength: number;
-  ideologicalSimilarity: number;
-  interactionFrequency: number;
-  relationshipDirection: 'DIRECTED' | 'MUTUAL' | 'ASYMMETRIC';
 }
 
 export interface GeneratedWorld {

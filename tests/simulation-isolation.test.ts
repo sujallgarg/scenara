@@ -59,8 +59,8 @@ describe('Simulation Ownership and Isolation', () => {
         title: 'Alpha Market Strategy',
         scenarioPrompt: 'A simulation of competitive dynamics in the autonomous vehicle market',
         domain: 'Autonomous Vehicles',
-        agentCount: 15,
-        totalRounds: 2,
+        agentCount: 20,
+        totalRounds: 4,
         parameters: {
           volatility: 0.4,
           clusteringCoefficient: 0.5,

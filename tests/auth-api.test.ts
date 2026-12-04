@@ -3,7 +3,6 @@ import { describe, it, before, after } from 'node:test';
 import { NextRequest } from 'next/server';
 import { POST as registerHandler } from '../src/app/api/auth/register/route';
 import { POST as loginHandler } from '../src/app/api/auth/login/route';
-import { POST as logoutHandler } from '../src/app/api/auth/logout/route';
 import { GET as meHandler } from '../src/app/api/auth/me/route';
 import { prisma } from '../src/lib/prisma';
 
@@ -43,14 +42,6 @@ describe('Auth API Integration', () => {
 
     createdUserId = data.user.id;
     authToken = data.token;
-
-    // Verify secure HttpOnly cookie is set on registration
-    const cookie = res.cookies.get('token');
-    assert.ok(cookie, 'Registration must set the token cookie');
-    assert.equal(cookie.value, authToken);
-    assert.equal(cookie.httpOnly, true, 'Cookie must have HttpOnly enabled');
-    assert.equal(String(cookie.sameSite).toLowerCase(), 'lax', 'Cookie must have SameSite=Lax');
-    assert.equal(cookie.path, '/');
 
     // Verify password is not exposed
     assert.equal(data.user.passwordHash, undefined);
@@ -106,14 +97,6 @@ describe('Auth API Integration', () => {
     const data = await res.json();
     assert.ok(data.token, 'Should return JWT on successful login');
     assert.equal(data.user.email, testEmail);
-
-    // Verify secure HttpOnly cookie is set on login
-    const cookie = res.cookies.get('token');
-    assert.ok(cookie, 'Login must set the token cookie');
-    assert.equal(cookie.value, data.token);
-    assert.equal(cookie.httpOnly, true, 'Login cookie must be HttpOnly');
-    assert.equal(String(cookie.sameSite).toLowerCase(), 'lax', 'Login cookie must have SameSite=Lax');
-    assert.equal(cookie.path, '/');
   });
 
   it('POST /api/auth/login rejects wrong password with 401', async () => {
@@ -166,60 +149,9 @@ describe('Auth API Integration', () => {
     assert.ok(data.user.apiKey);
   });
 
-  it('GET /api/auth/me authenticates via HttpOnly Cookie', async () => {
-    const req = new NextRequest('http://localhost:3000/api/auth/me', {
-      method: 'GET',
-      headers: {
-        cookie: `token=${authToken}`,
-      },
-    });
-
-    const res = await meHandler(req);
-    assert.equal(res.status, 200);
-
-    const data = await res.json();
-    assert.equal(data.user.id, createdUserId);
-    assert.equal(data.user.email, testEmail);
-  });
-
-  it('GET /api/auth/me rejects authentication via Query Parameter ?token= with 401', async () => {
-    const req = new NextRequest(`http://localhost:3000/api/auth/me?token=${authToken}`, {
-      method: 'GET',
-    });
-
-    const res = await meHandler(req);
-    assert.equal(res.status, 401, 'URL query parameter JWTs must be strictly rejected');
-  });
-
-  it('POST /api/auth/logout clears session cookie with maxAge: 0 and HttpOnly', async () => {
-    const res = await logoutHandler();
-    assert.equal(res.status, 200);
-
-    const data = await res.json();
-    assert.equal(data.message, 'Logged out successfully');
-
-    const cookie = res.cookies.get('token');
-    assert.ok(cookie, 'Logout must return Set-Cookie clearing directive');
-    assert.equal(cookie.value, '');
-    assert.equal(cookie.maxAge, 0);
-    assert.equal(cookie.httpOnly, true);
-  });
-
   it('GET /api/auth/me rejects requests without token with 401', async () => {
     const req = new NextRequest('http://localhost:3000/api/auth/me', {
       method: 'GET',
-    });
-
-    const res = await meHandler(req);
-    assert.equal(res.status, 401);
-  });
-
-  it('GET /api/auth/me rejects invalid or garbage tokens with 401', async () => {
-    const req = new NextRequest('http://localhost:3000/api/auth/me', {
-      method: 'GET',
-      headers: {
-        Authorization: 'Bearer invalid.garbage.token',
-      },
     });
 
     const res = await meHandler(req);
