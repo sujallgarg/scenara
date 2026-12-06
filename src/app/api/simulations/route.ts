@@ -14,6 +14,7 @@ export async function GET(req: NextRequest) {
   const simulations = await prisma.simulation.findMany({
     where: { userId: auth.userId },
     orderBy: { createdAt: 'desc' },
+    take: 50,
     select: {
       id: true, title: true, domain: true, status: true,
       agentCount: true, totalRounds: true, currentRound: true,

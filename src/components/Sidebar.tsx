@@ -32,6 +32,16 @@ export default function Sidebar() {
     setMobileOpen(false);
   }, [pathname]);
 
+  // Keep Render worker awake every 5 minutes while user is active in the app
+  useEffect(() => {
+    const wakeWorker = () => {
+      fetch('/api/worker/wake', { method: 'GET', cache: 'no-store' }).catch(() => {});
+    };
+    wakeWorker();
+    const timer = setInterval(wakeWorker, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     if (pathname === '/login' || pathname === '/register') return;
     if (user) return;

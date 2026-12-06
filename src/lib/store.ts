@@ -63,13 +63,26 @@ export interface SelectedAgent {
   }>;
 }
 
+export interface SimulationSummary {
+  id: string;
+  title: string;
+  domain: string;
+  agentCount: number;
+  totalRounds: number;
+  currentRound: number;
+  status: string;
+  createdAt: string;
+}
+
 interface AppState {
   user: UserProfile | null;
   activeSimulationId: string | null;
   inspectingAgent: SelectedAgent | null;
+  simulationsCache: SimulationSummary[] | null;
   setUser: (user: UserProfile | null) => void;
   setActiveSimulationId: (id: string | null) => void;
   setInspectingAgent: (agent: SelectedAgent | null) => void;
+  setSimulationsCache: (sims: SimulationSummary[] | null) => void;
   logout: () => void;
 }
 
@@ -77,11 +90,13 @@ export const useAppStore = create<AppState>((set) => ({
   user: null,
   activeSimulationId: null,
   inspectingAgent: null,
+  simulationsCache: null,
   setUser: (user) => set({ user }),
   setActiveSimulationId: (activeSimulationId) => set({ activeSimulationId }),
   setInspectingAgent: (inspectingAgent) => set({ inspectingAgent }),
+  setSimulationsCache: (simulationsCache) => set({ simulationsCache }),
   logout: () => {
-    set({ user: null, inspectingAgent: null });
+    set({ user: null, inspectingAgent: null, simulationsCache: null });
   },
 }));
 

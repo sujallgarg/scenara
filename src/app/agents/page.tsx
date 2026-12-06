@@ -21,60 +21,61 @@ export default function AgentsIndexPage() {
         // Fetch all simulations for current user
         const simRes = await apiFetch<{ simulations: { id: string }[] }>('/api/simulations');
         if (simRes.simulations && simRes.simulations.length > 0) {
-          // Fetch full simulation details for recent simulations to collect agents
+          // Fetch recent simulations in parallel (lite=1 skips heavy relationship graph & full memory arrays)
+          const detailResults = await Promise.all(
+            simRes.simulations.slice(0, 3).map((sim) =>
+              apiFetch<{ simulation: { agents: any[]; relationships?: any[]; rounds?: any[] } }>(
+                `/api/simulations/${sim.id}?lite=1`
+              ).catch(() => null)
+            )
+          );
           const allAgents: SelectedAgent[] = [];
-          for (const sim of simRes.simulations.slice(0, 3)) {
-            try {
-              const detailRes = await apiFetch<{ simulation: { agents: any[]; relationships?: any[]; rounds?: any[] } }>(`/api/simulations/${sim.id}`);
-              if (detailRes.simulation?.agents) {
-                const rels = detailRes.simulation.relationships || [];
-                const connCounts = new Map<string, number>();
-                for (const r of rels) {
-                  connCounts.set(r.sourceAgentId, (connCounts.get(r.sourceAgentId) || 0) + 1);
-                  connCounts.set(r.targetAgentId, (connCounts.get(r.targetAgentId) || 0) + 1);
-                }
-                const rawNameById = new Map<string, string>(detailRes.simulation.agents.map((a: any) => [a.id, a.name]));
-                const interMap = new Map<string, NonNullable<SelectedAgent['interactions']>>();
-                for (const rnd of detailRes.simulation.rounds || []) {
-                  for (const inter of rnd.interactions || []) {
-                    const list = interMap.get(inter.senderId) || [];
-                    list.push({
-                      id: inter.id,
-                      roundNumber: rnd.roundNumber,
-                      interactionType: inter.interactionType || 'DELIBERATION',
-                      content: inter.content || inter.message || '',
-                      decisionRationale: inter.decisionRationale || '',
-                      sentimentDelta: inter.senderSentimentDelta || inter.recipientSentimentDelta || 0,
-                      targetAgentName: inter.recipientId ? rawNameById.get(inter.recipientId) : undefined,
-                    });
-                    interMap.set(inter.senderId, list);
-                  }
-                }
-                const parsed = detailRes.simulation.agents.map((a: any) => ({
-                  id: a.id,
-                  name: a.name,
-                  role: a.role,
-                  archetype: a.archetype,
-                  avatarSeed: a.avatarSeed || a.name.toLowerCase(),
-                  demographics: typeof a.demographics === 'string' ? JSON.parse(a.demographics || '{}') : a.demographics || {},
-                  psychometrics: typeof a.psychometrics === 'string' ? JSON.parse(a.psychometrics || '{}') : a.psychometrics || {},
-                  beliefs: typeof a.beliefs === 'string' ? JSON.parse(a.beliefs || '[]') : a.beliefs || [],
-                  motivations: typeof a.motivations === 'string' ? JSON.parse(a.motivations || '[]') : a.motivations || [],
-                  goals: typeof a.goals === 'string' ? JSON.parse(a.goals || '[]') : a.goals || [],
-                  baselineSentiment: a.baselineSentiment ?? 0,
-                  currentSentiment: a.currentSentiment ?? 0,
-                  currentStance: a.currentStance || 'Neutral',
-                  stubbornness: a.stubbornness ?? 0.5,
-                  influenceScore: a.influenceScore ?? 0.5,
-                  connectionCount: connCounts.get(a.id) || 0,
-                  memories: a.memories || [],
-                  interactions: interMap.get(a.id) || [],
-                }));
-                allAgents.push(...parsed);
-              }
-            } catch {
-              // Ignore single simulation fetch errors
+          for (const detailRes of detailResults) {
+            if (!detailRes?.simulation?.agents) continue;
+            const rels = detailRes.simulation.relationships || [];
+            const connCounts = new Map<string, number>();
+            for (const r of rels) {
+              connCounts.set(r.sourceAgentId, (connCounts.get(r.sourceAgentId) || 0) + 1);
+              connCounts.set(r.targetAgentId, (connCounts.get(r.targetAgentId) || 0) + 1);
             }
+            const rawNameById = new Map<string, string>(detailRes.simulation.agents.map((a: any) => [a.id, a.name]));
+            const interMap = new Map<string, NonNullable<SelectedAgent['interactions']>>();
+            for (const rnd of detailRes.simulation.rounds || []) {
+              for (const inter of rnd.interactions || []) {
+                const list = interMap.get(inter.senderId) || [];
+                list.push({
+                  id: inter.id,
+                  roundNumber: rnd.roundNumber,
+                  interactionType: inter.interactionType || 'DELIBERATION',
+                  content: inter.content || inter.message || '',
+                  decisionRationale: inter.decisionRationale || '',
+                  sentimentDelta: inter.senderSentimentDelta || inter.recipientSentimentDelta || 0,
+                  targetAgentName: inter.recipientId ? rawNameById.get(inter.recipientId) : undefined,
+                });
+                interMap.set(inter.senderId, list);
+              }
+            }
+            const parsed = detailRes.simulation.agents.map((a: any) => ({
+              id: a.id,
+              name: a.name,
+              role: a.role,
+              archetype: a.archetype,
+              avatarSeed: a.avatarSeed || a.name.toLowerCase(),
+              demographics: typeof a.demographics === 'string' ? JSON.parse(a.demographics || '{}') : a.demographics || {},
+              psychometrics: typeof a.psychometrics === 'string' ? JSON.parse(a.psychometrics || '{}') : a.psychometrics || {},
+              beliefs: typeof a.beliefs === 'string' ? JSON.parse(a.beliefs || '[]') : a.beliefs || [],
+              motivations: typeof a.motivations === 'string' ? JSON.parse(a.motivations || '[]') : a.motivations || [],
+              goals: typeof a.goals === 'string' ? JSON.parse(a.goals || '[]') : a.goals || [],
+              baselineSentiment: a.baselineSentiment ?? 0,
+              currentSentiment: a.currentSentiment ?? 0,
+              currentStance: a.currentStance || 'Neutral',
+              stubbornness: a.stubbornness ?? 0.5,
+              influenceScore: a.influenceScore ?? 0.5,
+              connectionCount: connCounts.get(a.id) || 0,
+              memories: a.memories || [],
+              interactions: interMap.get(a.id) || [],
+            }));
+            allAgents.push(...parsed);
           }
           setAgents(allAgents);
         } else {

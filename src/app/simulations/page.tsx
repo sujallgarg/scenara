@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import Header from '@/components/Header';
 import { apiFetch } from '@/lib/api-client';
+import { useAppStore } from '@/lib/store';
 
 interface SimulationRow {
   id: string;
@@ -28,36 +29,39 @@ interface SimulationRow {
 
 export default function SimulationsPage() {
   const router = useRouter();
-  const [simulations, setSimulations] = useState<SimulationRow[]>([]);
+  const { simulationsCache, setSimulationsCache } = useAppStore();
+  const [simulations, setSimulations] = useState<SimulationRow[]>(simulationsCache || []);
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
   const [typeFilter, setTypeFilter] = useState('All');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!simulationsCache);
 
   useEffect(() => {
     async function loadSimulations() {
       try {
-        setLoading(true);
+        if (!useAppStore.getState().simulationsCache) {
+          setLoading(true);
+        }
         const res = await apiFetch<{ simulations: SimulationRow[] }>('/api/simulations');
         if (res.simulations) {
           setSimulations(res.simulations);
+          setSimulationsCache(res.simulations);
         } else {
           setSimulations([]);
         }
       } catch (err: any) {
-        if (err?.message?.includes('401') || err?.message?.toLowerCase().includes('unauthorized')) {
+        if (err?.status === 401 || err?.message?.toLowerCase().includes('unauthorized')) {
           router.replace('/login');
           return;
         }
         console.warn('Simulations fetch error:', err);
-        setSimulations([]);
       } finally {
         setLoading(false);
       }
     }
 
     loadSimulations();
-  }, [router]);
+  }, [router, setSimulationsCache]);
 
   const filtered = simulations.filter((sim) => {
     const matchesSearch =

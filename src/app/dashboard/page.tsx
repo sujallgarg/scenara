@@ -31,14 +31,16 @@ interface SimulationItem {
 
 export default function DashboardPage() {
   const router = useRouter();
-  const { user, setUser } = useAppStore();
-  const [simulations, setSimulations] = useState<SimulationItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { user, setUser, simulationsCache, setSimulationsCache } = useAppStore();
+  const [simulations, setSimulations] = useState<SimulationItem[]>(simulationsCache || []);
+  const [loading, setLoading] = useState(!simulationsCache);
 
   useEffect(() => {
     async function loadDashboardData() {
       try {
-        setLoading(true);
+        if (!useAppStore.getState().simulationsCache) {
+          setLoading(true);
+        }
 
         const [authRes, simRes] = await Promise.all([
           apiFetch<{
@@ -71,23 +73,23 @@ export default function DashboardPage() {
 
         if (simRes.simulations) {
           setSimulations(simRes.simulations);
+          setSimulationsCache(simRes.simulations);
         } else {
           setSimulations([]);
         }
       } catch (err: any) {
-        if (err?.message?.includes('401') || err?.message?.toLowerCase().includes('unauthorized')) {
+        if (err?.status === 401 || err?.message?.toLowerCase().includes('unauthorized')) {
           router.replace('/login');
           return;
         }
         console.warn('Dashboard fetch error:', err);
-        setSimulations([]);
       } finally {
         setLoading(false);
       }
     }
 
     loadDashboardData();
-  }, [setUser, router]);
+  }, [setUser, setSimulationsCache, router]);
 
   const totalCount = simulations.length;
   const inProgressCount = simulations.filter(
