@@ -10,11 +10,14 @@ function getNormalizedDatabaseUrl(): string | undefined {
     const isPooler = url.hostname.includes('pooler.supabase.com') || url.port === '6543';
     if (isPooler && !url.searchParams.has('pgbouncer')) {
       url.searchParams.set('pgbouncer', 'true');
-      if (!url.searchParams.has('connection_limit')) {
-        url.searchParams.set('connection_limit', '1');
-      }
-      return url.toString();
     }
+    if (isPooler && (!url.searchParams.has('connection_limit') || url.searchParams.get('connection_limit') === '1')) {
+      url.searchParams.set('connection_limit', '5');
+    }
+    if (isPooler && !url.searchParams.has('pool_timeout')) {
+      url.searchParams.set('pool_timeout', '20');
+    }
+    return url.toString();
   } catch {
     // Fall back to raw DATABASE_URL if not a standard URL
   }

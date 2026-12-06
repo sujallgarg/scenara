@@ -49,9 +49,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     return apiError('Failed to queue simulation. Your pass was not deducted.', 500);
   }
 
-  // Trigger the worker (fire-and-forget internal call targeting this simulation)
-  const baseUrl = req.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-  fetch(`${baseUrl}/api/worker`, {
+  // Trigger the worker (prefer dedicated Render WORKER_URL if configured, else local /api/worker)
+  const workerBaseUrl =
+    process.env.WORKER_URL?.replace(/\/+$/, '') ||
+    req.nextUrl.origin ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    'http://localhost:3000';
+  fetch(`${workerBaseUrl}/api/worker`, {
     method: 'POST',
     headers: {
       'x-worker-secret': process.env.WORKER_SECRET || 'dev-worker-secret',
