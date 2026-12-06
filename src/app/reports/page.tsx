@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import Header from '@/components/Header';
 import { FileText, ArrowUpRight, Plus } from 'lucide-react';
 import { apiFetch } from '@/lib/api-client';
+import { useAppStore } from '@/lib/store';
 
 interface SimulationReportItem {
   id: string;
@@ -20,34 +21,39 @@ interface SimulationReportItem {
 
 export default function ReportsIndexPage() {
   const router = useRouter();
-  const [completedSims, setCompletedSims] = useState<SimulationReportItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { simulationsCache, setSimulationsCache } = useAppStore();
+  const [completedSims, setCompletedSims] = useState<SimulationReportItem[]>(
+    simulationsCache ? simulationsCache.filter((s) => s.status === 'COMPLETED') : []
+  );
+  const [loading, setLoading] = useState(!simulationsCache);
 
   useEffect(() => {
     async function loadReports() {
       try {
-        setLoading(true);
+        if (!useAppStore.getState().simulationsCache) {
+          setLoading(true);
+        }
         const res = await apiFetch<{ simulations: SimulationReportItem[] }>('/api/simulations');
         if (res.simulations) {
+          setSimulationsCache(res.simulations);
           const finished = res.simulations.filter((s) => s.status === 'COMPLETED');
           setCompletedSims(finished);
         } else {
           setCompletedSims([]);
         }
       } catch (err: any) {
-        if (err?.message?.includes('401') || err?.message?.toLowerCase().includes('unauthorized')) {
+        if (err?.status === 401 || err?.message?.toLowerCase().includes('unauthorized')) {
           router.replace('/login');
           return;
         }
         console.warn('Reports fetch error:', err);
-        setCompletedSims([]);
       } finally {
         setLoading(false);
       }
     }
 
     loadReports();
-  }, [router]);
+  }, [router, setSimulationsCache]);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">

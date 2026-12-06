@@ -25,37 +25,56 @@ export async function apiLogout(): Promise<void> {
   }
 }
 
+let inFlightMeRequest: Promise<unknown> | null = null;
+
 /**
  * Standard fetch wrapper that automatically forwards credentials (HttpOnly cookies).
+ * Deduplicates concurrent GET /api/auth/me calls across Sidebar and page mounts.
  */
 export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const headers = new Headers(options.headers || {});
-
-  if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
-    headers.set('Content-Type', 'application/json');
+  const isGetMe = endpoint === '/api/auth/me' && (!options.method || options.method.toUpperCase() === 'GET');
+  if (isGetMe && inFlightMeRequest) {
+    return inFlightMeRequest as Promise<T>;
   }
 
-  const res = await fetch(endpoint, {
-    ...options,
-    headers,
-    credentials: options.credentials || 'same-origin',
-  });
+  const run = async (): Promise<T> => {
+    const headers = new Headers(options.headers || {});
 
-  if (!res.ok) {
-    let errorMsg = `Request failed (${res.status})`;
-    try {
-      const errorJson = await res.json();
-      errorMsg = errorJson.error || errorJson.message || errorMsg;
-    } catch {
-      // Non-json error
+    if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
+      headers.set('Content-Type', 'application/json');
     }
 
-    const err = new Error(errorMsg) as Error & { status?: number };
-    err.status = res.status;
-    throw err;
+    const res = await fetch(endpoint, {
+      ...options,
+      headers,
+      credentials: options.credentials || 'same-origin',
+    });
+
+    if (!res.ok) {
+      let errorMsg = `Request failed (${res.status})`;
+      try {
+        const errorJson = await res.json();
+        errorMsg = errorJson.error || errorJson.message || errorMsg;
+      } catch {
+        // Non-json error
+      }
+
+      const err = new Error(errorMsg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+
+    return res.json();
+  };
+
+  if (isGetMe) {
+    inFlightMeRequest = run().finally(() => {
+      inFlightMeRequest = null;
+    });
+    return inFlightMeRequest as Promise<T>;
   }
 
-  return res.json();
+  return run();
 }
 
 /**
