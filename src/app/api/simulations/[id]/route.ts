@@ -33,11 +33,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
               },
             },
           },
-      relationships: true,
+      relationships: !lite,
       rounds: {
         orderBy: { roundNumber: 'asc' },
         include: {
-          interactions: true,
+          interactions: lite ? { take: 40, orderBy: { createdAt: 'desc' } } : true,
           snapshots: true,
         },
       },

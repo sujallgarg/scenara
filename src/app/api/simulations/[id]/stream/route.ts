@@ -2,9 +2,9 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getAuthFromRequest } from '@/lib/auth';
 
-const POLL_INTERVAL_MS = 1000; // Poll DB every 1s
+const POLL_INTERVAL_MS = 1500; // Poll DB every 1.5s
 const HEARTBEAT_INTERVAL_MS = 15000; // Send heartbeat every 15s
-const MAX_DURATION_MS = 10 * 60 * 1000; // 10 min max stream duration
+const MAX_DURATION_MS = 4 * 60 * 1000; // 4 min max stream duration (cleanly under Vercel 300s timeout; EventSource auto-reconnects)
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';

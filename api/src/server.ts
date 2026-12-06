@@ -20,6 +20,7 @@ import { hasLlmApiKey } from '../../src/lib/gemini';
 const PORT = Number(process.env.PORT || 4000);
 const POLL_INTERVAL_MS = 1500;
 const RECOVERY_INTERVAL_MS = 5 * 60 * 1000;
+const KEEPALIVE_INTERVAL_MS = 4.5 * 60 * 1000; // Every 4.5 min (< Render's 15m idle sleep)
 
 let isShuttingDown = false;
 let isProcessing = false;
@@ -158,6 +159,15 @@ async function pollLoop() {
     }
   }, RECOVERY_INTERVAL_MS);
 
+  // External self-ping using RENDER_EXTERNAL_URL (set automatically by Render)
+  const externalUrl = process.env.RENDER_EXTERNAL_URL?.replace(/\/+$/, '');
+  const keepaliveTimer = externalUrl
+    ? setInterval(() => {
+        if (isShuttingDown) return;
+        fetch(`${externalUrl}/health`).catch(() => {});
+      }, KEEPALIVE_INTERVAL_MS)
+    : null;
+
   while (!isShuttingDown) {
     try {
       const job = await claimNextJob();
@@ -172,6 +182,7 @@ async function pollLoop() {
   }
 
   clearInterval(recoveryTimer);
+  if (keepaliveTimer) clearInterval(keepaliveTimer);
 }
 
 server.listen(PORT, '0.0.0.0', () => {

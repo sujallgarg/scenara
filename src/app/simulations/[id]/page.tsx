@@ -75,8 +75,14 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
 
+  const tabParamInitial = searchParams.get('tab') as TabType | null;
+  const initialTab: TabType =
+    tabParamInitial && ['cockpit', 'population', 'network', 'analytics', 'report'].includes(tabParamInitial)
+      ? tabParamInitial
+      : 'cockpit';
+
   const { setInspectingAgent, setActiveSimulationId } = useAppStore();
-  const [activeTab, setActiveTab] = useState<TabType>('cockpit');
+  const [activeTab, setActiveTab] = useState<TabType>(initialTab);
   const [isRunning, setIsRunning] = useState<boolean>(false);
   const [agentsTyping, setAgentsTyping] = useState<number>(0);
   const [simTitle, setSimTitle] = useState('Simulation');
@@ -553,6 +559,15 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
       setRerunning(false);
     }
   };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3">
+        <div className="w-8 h-8 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs font-medium text-slate-500">Loading simulation...</p>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 print:bg-white flex flex-col">

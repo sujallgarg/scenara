@@ -128,8 +128,12 @@ export async function POST(
 
   await enqueueSimulation(id);
 
-  const baseUrl = req.nextUrl.origin || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
-  fetch(`${baseUrl}/api/worker`, {
+  const workerBaseUrl =
+    process.env.WORKER_URL?.replace(/\/+$/, '') ||
+    req.nextUrl.origin ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    'http://localhost:3000';
+  fetch(`${workerBaseUrl}/api/worker`, {
     method: 'POST',
     headers: {
       'x-worker-secret': process.env.WORKER_SECRET || 'dev-worker-secret',
