@@ -254,7 +254,10 @@ REQUIREMENTS:
 1. Every agent must have a distinct demographic, professional background, financial constraint, risk tolerance, and technology adoption level.
 2. Name Diversity: Use a balanced mix of international/foreign names (e.g., American, European, East Asian, Middle Eastern, African, Latin American) AND Indian names—do NOT use only Indian names or only foreign names, and never repeat first or last names across agents in the batch.
 3. ${audienceGuidance}
-4. Ensure genuine ideological diversity: include strong skeptics, budget-sensitive pragmatists, undecided evaluators, and conditional supporters—never make everyone agree.
+4. Ensure genuine ideological and sentiment diversity in EVERY batch—never make everyone agree or lean positive:
+   - ~35% strong skeptics/critics/incumbent-loyalists with negative "baselineSentiment" (-0.85 to -0.20) and critical "currentStance".
+   - ~25% undecided/budget-constrained pragmatists with neutral "baselineSentiment" (-0.15 to 0.15).
+   - ~40% conditional supporters/early adopters/innovators with positive "baselineSentiment" (0.20 to 0.85).
 5. Include specific, concrete beliefs, motivations, goals, and an independent initial stance related to the scenario.
 6. Output valid JSON adhering strictly to this schema:
 {
@@ -282,8 +285,8 @@ REQUIREMENTS:
       "beliefs": ["belief 1", "belief 2", "belief 3"],
       "motivations": ["motivation 1", "motivation 2"],
       "goals": ["goal 1", "goal 2"],
-      "baselineSentiment": 0.45,
-      "currentSentiment": 0.45,
+      "baselineSentiment": "number (-1.0 to 1.0: use negative e.g. -0.65 for skeptics/opposed, ~0.0 for neutral, positive e.g. 0.55 for supporters)",
+      "currentSentiment": "number (must equal baselineSentiment initially)",
       "currentStance": "One clear sentence stating their initial position on the scenario.",
       "stubbornness": 0.6,
       "influenceScore": 0.7
@@ -316,14 +319,14 @@ Only return the JSON object, nothing else.`;
       }
       JSON.parse(cleaned); // Validate JSON inside retry/fallback boundary
       return cleaned;
-    }, 2, 500, 25000);
+    }, 2, 500, 60000);
   };
 
   let response: string;
   try {
     response = await executeGeneration(MODELS.NETWORK_GENERATION);
   } catch (primaryErr) {
-    console.warn(`[groq] Primary model ${MODELS.NETWORK_GENERATION} failed for agent generation (${(primaryErr as Error).message}). Falling back to ${FALLBACK_MODEL}...`);
+    console.warn(`[llm] Primary model ${MODELS.NETWORK_GENERATION} failed for agent generation (${(primaryErr as Error).message}). Falling back to ${FALLBACK_MODEL}...`);
     response = await executeGeneration(FALLBACK_MODEL);
   }
 
@@ -353,7 +356,7 @@ export async function generateAgentCohort(options: GenerateAgentsOptions): Promi
   if (useLiveLlm) {
     if (!apiKeyPresent) {
       throw new Error(
-        'GROQ_API_KEY is required for live LLM agent generation. Procedural fallback is strictly prohibited in live AI mode.'
+        'GROQ_API_KEY or NVIDIA_API_KEY is required for live LLM agent generation. Procedural fallback is strictly prohibited in live AI mode.'
       );
     }
     const batchSize = 5;

@@ -22,11 +22,11 @@ export interface GenerationConfig {
   responseMimeType?: string;
 }
 
-// Groq API configuration (OpenAI-compatible endpoint)
-// Primary: openai/gpt-oss-120b (8,000 TPM, 1,000 RPD, ~490ms with reasoning_effort: low)
-// Fallback: openai/gpt-oss-20b (8,000 TPM, 1,000 RPD)
+// Primary: Groq API (OpenAI-compatible endpoint)
+// Automatic Backup: NVIDIA Nemotron API (when Groq credit/rate limit is reached or Groq is unavailable)
 export const DEFAULT_MODEL = process.env.GROQ_MODEL || 'openai/gpt-oss-120b';
 export const FALLBACK_MODEL = process.env.GROQ_FALLBACK_MODEL || 'openai/gpt-oss-20b';
+export const NVIDIA_BACKUP_MODEL = process.env.NVIDIA_MODEL || 'nvidia/nemotron-3.5-lightning-30b-a3b';
 
 export const MODELS = {
   NETWORK_GENERATION: process.env.GROQ_MODEL_NETWORK || DEFAULT_MODEL,
@@ -37,13 +37,14 @@ export const MODELS = {
 
 export function hasLlmApiKey(): boolean {
   if (getActiveUserLlm()) return true;
-  const key = process.env.GROQ_API_KEY;
-  return Boolean(key && key.trim().length > 5);
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  const nvidiaKey = process.env.NVIDIA_API_KEY?.trim();
+  return Boolean((groqKey && groqKey.length > 5) || (nvidiaKey && nvidiaKey.length > 5));
 }
 
-// Rate limit constants (Groq standard limits; override via GROQ_RPM for paid tiers)
+// Rate limit constants (override via GROQ_RPM / NVIDIA_RPM)
 export const RATE_LIMITS = {
-  RPM: Number(process.env.GROQ_RPM) || 60,
+  RPM: Number(process.env.GROQ_RPM || process.env.NVIDIA_RPM) || 60,
   RPD: 14400,
   TPM: 1_000_000,
 };
@@ -145,6 +146,116 @@ export const COST_ESTIMATES = {
 };
 
 const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const NVIDIA_API_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const SCENARA_SYSTEM_PROMPT =
+  'You are Scenara, an unbiased multi-agent simulation and intelligence engine. Never exhibit sycophancy or default optimism. Faithfully represent negative, skeptical, neutral, and positive perspectives according to each persona and observed evidence.';
+
+// When Groq hits rate/credit/quota limits, shift traffic directly to NVIDIA for 60s so simulations never stall.
+let groqCooldownUntil = 0;
+
+function isGroqQuotaOrLimitError(status: number, message: string): boolean {
+  if (status === 429 || status === 402 || status === 403) return true;
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('rate_limit') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('credit') ||
+    lower.includes('insufficient') ||
+    lower.includes('limit reached') ||
+    lower.includes('tokens per minute') ||
+    lower.includes('requests per day')
+  );
+}
+
+async function callGroqApi(
+  apiKey: string,
+  resolvedModel: string,
+  prompt: string,
+  config?: GenerationConfig
+): Promise<string> {
+  const body: Record<string, unknown> = {
+    model: resolvedModel,
+    messages: [
+      { role: 'system', content: SCENARA_SYSTEM_PROMPT },
+      { role: 'user', content: prompt },
+    ],
+  };
+  if (config?.temperature !== undefined) body.temperature = config.temperature;
+  if (config?.topP !== undefined) body.top_p = config.topP;
+  if (config?.maxOutputTokens !== undefined) body.max_tokens = config.maxOutputTokens;
+  if (resolvedModel.includes('gpt-oss')) {
+    body.reasoning_effort = 'low';
+  }
+  if (config?.responseMimeType === 'application/json' && !resolvedModel.includes('gpt-oss')) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  const res = await fetch(GROQ_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    if (isGroqQuotaOrLimitError(res.status, errText)) {
+      groqCooldownUntil = Date.now() + 60_000;
+    }
+    throw new Error(`[Groq API Error ${res.status}] ${errText}`);
+  }
+
+  const data = await res.json();
+  const rawContent = data?.choices?.[0]?.message?.content ?? '';
+  return rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
+
+async function callNvidiaApi(
+  apiKey: string,
+  prompt: string,
+  config?: GenerationConfig
+): Promise<string> {
+  const isJsonMode = config?.responseMimeType === 'application/json';
+  const body: Record<string, unknown> = {
+    model: NVIDIA_BACKUP_MODEL,
+    messages: [
+      { role: 'system', content: SCENARA_SYSTEM_PROMPT },
+      { role: 'user', content: prompt },
+    ],
+    temperature: config?.temperature ?? 1,
+    top_p: config?.topP ?? 0.95,
+    max_completion_tokens: isJsonMode
+      ? (config?.maxOutputTokens ?? 4096)
+      : Math.max(config?.maxOutputTokens ?? 16384, 2048),
+    chat_template_kwargs: {
+      enable_thinking: !isJsonMode && process.env.NVIDIA_ENABLE_THINKING === 'true',
+    },
+  };
+  if (isJsonMode) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  const res = await fetch(NVIDIA_API_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => res.statusText);
+    throw new Error(`[NVIDIA API Error ${res.status}] ${errText}`);
+  }
+
+  const data = await res.json();
+  const rawContent = data?.choices?.[0]?.message?.content ?? '';
+  return rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+}
 
 export interface LlmModelAdapter {
   generateContent(prompt: string): Promise<{ response: { text: () => string } }>;
@@ -174,45 +285,39 @@ export function getModel(modelName: string = MODELS.NETWORK_GENERATION, config?:
 
   return {
     async generateContent(prompt: string) {
-      const apiKey = process.env.GROQ_API_KEY?.trim();
-      if (!apiKey) {
-        throw new Error('GROQ_API_KEY environment variable is required');
+      const groqKey = process.env.GROQ_API_KEY?.trim();
+      const nvidiaKey = process.env.NVIDIA_API_KEY?.trim();
+
+      if (!groqKey && !nvidiaKey) {
+        throw new Error('GROQ_API_KEY or NVIDIA_API_KEY environment variable is required');
       }
 
-      const body: Record<string, unknown> = {
-        model: resolvedModel,
-        messages: [{ role: 'user', content: prompt }],
-      };
-      if (config?.temperature !== undefined) body.temperature = config.temperature;
-      if (config?.topP !== undefined) body.top_p = config.topP;
-      if (config?.maxOutputTokens !== undefined) body.max_tokens = config.maxOutputTokens;
-      if (resolvedModel.includes('gpt-oss')) {
-        body.reasoning_effort = 'low';
-      }
-      if (config?.responseMimeType === 'application/json' && !resolvedModel.includes('gpt-oss')) {
-        body.response_format = { type: 'json_object' };
-      }
-
-      const res = await fetch(GROQ_API_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify(body),
-      });
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => res.statusText);
-        throw new Error(`[Groq API Error ${res.status}] ${errText}`);
+      // If Groq is configured and not in quota/rate-limit cooldown, try Groq first
+      if (groqKey && Date.now() >= groqCooldownUntil) {
+        try {
+          const content = await callGroqApi(groqKey, resolvedModel, prompt, config);
+          if (content) {
+            return { response: { text: () => content } };
+          }
+          throw new Error('[Groq API Error] Empty response');
+        } catch (groqErr) {
+          if (!nvidiaKey) {
+            throw groqErr;
+          }
+          console.warn(
+            `[llm-failover] Groq unavailable (${(groqErr as Error).message}). Automatically switching to NVIDIA Nemotron (${NVIDIA_BACKUP_MODEL}).`
+          );
+        }
       }
 
-      const data = await res.json();
-      const rawContent = data?.choices?.[0]?.message?.content ?? '';
-      const content = rawContent.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+      if (!nvidiaKey) {
+        throw new Error('Groq is temporarily rate-limited and NVIDIA_API_KEY backup is not configured');
+      }
+
+      const backupContent = await callNvidiaApi(nvidiaKey, prompt, config);
       return {
         response: {
-          text: () => content,
+          text: () => backupContent,
         },
       };
     },
@@ -220,7 +325,7 @@ export function getModel(modelName: string = MODELS.NETWORK_GENERATION, config?:
 }
 
 /**
- * Validates that the Groq API is accessible and checks model availability.
+ * Validates that the primary Groq API (or NVIDIA Nemotron backup) is accessible.
  */
 export async function validateGeminiConnection(): Promise<{
   valid: boolean;
@@ -228,28 +333,32 @@ export async function validateGeminiConnection(): Promise<{
   model?: string;
   fallbackAvailable?: boolean;
 }> {
-  const apiKey = process.env.GROQ_API_KEY?.trim();
-  if (!apiKey) {
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  const nvidiaKey = process.env.NVIDIA_API_KEY?.trim();
+  if (!groqKey && !nvidiaKey) {
     return {
       valid: false,
-      error: 'GROQ_API_KEY is not set. Add it to .env or .env.local',
+      error: 'Neither GROQ_API_KEY nor NVIDIA_API_KEY is set. Add at least one to .env or .env.local',
       model: MODELS.NETWORK_GENERATION,
     };
   }
 
   try {
-    const model = getModel(MODELS.NETWORK_GENERATION, { maxOutputTokens: 150 });
+    const model = getModel(MODELS.NETWORK_GENERATION, { maxOutputTokens: 2048 });
     const result = await model.generateContent('ping');
     const text = result.response.text().trim();
     if (text.length > 0) {
-      return { valid: true, model: MODELS.NETWORK_GENERATION };
+      return {
+        valid: true,
+        model: groqKey && Date.now() >= groqCooldownUntil ? MODELS.NETWORK_GENERATION : NVIDIA_BACKUP_MODEL,
+      };
     }
   } catch (err) {
     const primaryError = err instanceof Error ? err.message : String(err);
 
-    if (primaryError.includes('404') || primaryError.includes('not found') || primaryError.includes('decommissioned')) {
+    if (groqKey && (primaryError.includes('404') || primaryError.includes('not found') || primaryError.includes('decommissioned'))) {
       try {
-        const fallback = getModel(FALLBACK_MODEL, { maxOutputTokens: 150 });
+        const fallback = getModel(FALLBACK_MODEL, { maxOutputTokens: 2048 });
         const fallbackRes = await fallback.generateContent('ping');
         if (fallbackRes.response.text().trim().length > 0) {
           return {
@@ -267,10 +376,10 @@ export async function validateGeminiConnection(): Promise<{
       }
     }
 
-    return { valid: false, error: `Groq API error: ${primaryError}`, model: MODELS.NETWORK_GENERATION };
+    return { valid: false, error: `LLM API error: ${primaryError}`, model: MODELS.NETWORK_GENERATION };
   }
 
-  return { valid: false, error: 'Unexpected empty response from Groq API' };
+  return { valid: false, error: 'Unexpected empty response from LLM API' };
 }
 
 /**

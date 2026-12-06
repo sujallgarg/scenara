@@ -115,10 +115,10 @@ ${interaction.previousArgument ? `Previous Argument Addressed to You: "${interac
 
 INSTRUCTIONS:
 1. Speak strictly in your synthetic persona's voice, reflecting your background, financial constraints, role, and beliefs.
-2. Independent Critical Reasoning:
-   - Do NOT agree with the idea or other agents just to be polite.
-   - You may disagree with the founder's premise, challenge other agents' assumptions, express conditional support/uncertainty, or oppose strongly where justified.
-   - You may also revise or contradict your own earlier argument if new evidence in the discussion warrants it; otherwise hold your ground (do NOT force opinionShifted: true).
+2. Independent Critical Reasoning & Sentiment Fidelity:
+   - Do NOT agree with the idea or other agents just to be polite, and do NOT drift toward generic positivity.
+   - Match your persona's Current Baseline Sentiment (${sender.currentSentiment.toFixed(2)}): if negative (< 0), voice genuine skepticism, pushback, or opposition ("OPPOSED" or "LEANING_OPPOSED", negative sentiment) unless compelling peer evidence truly changed your mind ("opinionShifted": true); if neutral (-0.15 to 0.15), weigh trade-offs critically; if positive (> 0), state concrete benefits while still noting real constraints.
+   - You may revise or contradict your own earlier argument if new evidence in the discussion warrants it; otherwise hold your ground (do NOT force opinionShifted: true).
 3. In ${interaction.dialogueAct} mode:
    - If DISAGREEMENT or DEBATE: Present clear, evidence-based counterarguments or challenge weak assumptions.
    - If AGREEMENT: Validate specific points while noting any remaining conditions or caveats.
@@ -228,14 +228,14 @@ async function generateAgentResponseWithLLM(
 
       const parsedJson = JSON.parse(rawText);
       return AgentResponseSchema.parse(parsedJson);
-    }, 2, 500, 20000);
+    }, 2, 500, 45000);
   };
 
   const primaryModel = process.env.GROQ_MODEL_INTERACTION || process.env.GROQ_MODEL || MODELS.AGENT_INTERACTION;
   try {
     return await executeWithModel(primaryModel);
   } catch (primaryErr) {
-    console.warn(`[groq] Primary model ${primaryModel} failed (${(primaryErr as Error).message}). Falling back to ${FALLBACK_MODEL}...`);
+    console.warn(`[llm] Primary model ${primaryModel} failed (${(primaryErr as Error).message}). Falling back to ${FALLBACK_MODEL}...`);
     return await executeWithModel(FALLBACK_MODEL);
   }
 }
@@ -314,7 +314,7 @@ export async function executeInteraction(params: {
   } else {
     if (!hasGeminiKey) {
       throw new Error(
-        'GROQ_API_KEY is required for live AI simulation. Procedural fallback is strictly prohibited in production mode. Pass dryRun: true only in explicit deterministic test environments.'
+        'GROQ_API_KEY or NVIDIA_API_KEY is required for live AI simulation. Procedural fallback is strictly prohibited in production mode. Pass dryRun: true only in explicit deterministic test environments.'
       );
     }
     const prompt = buildAgentPrompt({
@@ -781,7 +781,7 @@ export async function runSimulationOrchestrator(
     const hasGeminiKey = hasLlmApiKey();
     if (!config.dryRun && !hasGeminiKey) {
       throw new Error(
-        'An LLM provider is required for live AI simulation. Configure your own LLM in Settings or set GROQ_API_KEY on the server.'
+        'An LLM provider is required for live AI simulation. Configure your own LLM in Settings or set GROQ_API_KEY / NVIDIA_API_KEY on the server.'
       );
     }
 

@@ -48,6 +48,7 @@ function BillingPageInner() {
   const { user, setUser } = useAppStore();
   const [loading, setLoading] = useState(true);
   const [purchasing, setPurchasing] = useState(false);
+  const [purchasingQty, setPurchasingQty] = useState<number | null>(null);
   const [pendingTxId, setPendingTxId] = useState<string | null>(null);
   const [paymentStatus, setPaymentStatus] = useState<'IDLE' | 'PENDING' | 'SETTLED' | 'FAILED'>('IDLE');
   const [message, setMessage] = useState<string | null>(null);
@@ -170,24 +171,29 @@ function BillingPageInner() {
     return () => clearInterval(timer);
   }, [dodoEnabled, paymentStatus, loadBilling]);
 
+  const startDodoCheckout = async (quantity: number) => {
+    const checkout = await apiFetch<{
+      checkoutUrl: string;
+      sessionId: string;
+      txId: string;
+      totalUsd: number;
+    }>('/api/billing/dodo/checkout', {
+      method: 'POST',
+      body: JSON.stringify({ quantity }),
+    });
+    setPendingTxId(checkout.txId);
+    window.location.href = checkout.checkoutUrl;
+  };
+
   const handleStartPayment = async (quantity: number) => {
     setPurchasing(true);
+    setPurchasingQty(quantity);
     setError(null);
     setMessage(null);
     setPaymentStatus('PENDING');
     try {
       if (dodoEnabled) {
-        const checkout = await apiFetch<{
-          checkoutUrl: string;
-          sessionId: string;
-          txId: string;
-          totalUsd: number;
-        }>('/api/billing/dodo/checkout', {
-          method: 'POST',
-          body: JSON.stringify({ quantity }),
-        });
-        setPendingTxId(checkout.txId);
-        window.location.href = checkout.checkoutUrl;
+        await startDodoCheckout(quantity);
         return;
       }
 
@@ -202,29 +208,40 @@ function BillingPageInner() {
       });
       setPendingTxId(pending.txId);
 
-      // Settle atomically
-      const settled = await apiFetch<{
-        status: 'SETTLED';
-        txId: string;
-        totalUsd: number;
-        paidPassesAvailable: number;
-      }>('/api/billing', {
-        method: 'POST',
-        body: JSON.stringify({ action: 'confirm_payment', txId: pending.txId }),
-      });
+      // Settle atomically (local/dev mode only)
+      try {
+        const settled = await apiFetch<{
+          status: 'SETTLED';
+          txId: string;
+          totalUsd: number;
+          paidPassesAvailable: number;
+        }>('/api/billing', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'confirm_payment', txId: pending.txId }),
+        });
 
-      setPendingTxId(null);
-      setPaymentStatus('SETTLED');
-      setMessage(
-        `Payment completed — added ${quantity} Idea Simulation ${quantity === 1 ? 'Pass' : 'Passes'} ($${settled.totalUsd}).`
-      );
-      await loadBilling();
+        setPendingTxId(null);
+        setPaymentStatus('SETTLED');
+        setMessage(
+          `Payment completed — added ${quantity} Idea Simulation ${quantity === 1 ? 'Pass' : 'Passes'} ($${settled.totalUsd}).`
+        );
+        await loadBilling();
+      } catch (confirmErr: any) {
+        // If server has Dodo enabled while client state hadn't loaded yet, redirect to Dodo checkout
+        if (confirmErr?.status === 403) {
+          setDodoEnabled(true);
+          await startDodoCheckout(quantity);
+          return;
+        }
+        throw confirmErr;
+      }
     } catch (err: any) {
       setPaymentStatus('FAILED');
       setError(err?.message || 'Payment failed — no passes were added.');
       await loadBilling();
     } finally {
       setPurchasing(false);
+      setPurchasingQty(null);
     }
   };
 
@@ -246,6 +263,7 @@ function BillingPageInner() {
       setError(err?.message || 'Failed to settle pending payment.');
     } finally {
       setPurchasing(false);
+      setPurchasingQty(null);
     }
   };
 
@@ -265,6 +283,7 @@ function BillingPageInner() {
       setError(err?.message || 'Failed to record payment cancellation.');
     } finally {
       setPurchasing(false);
+      setPurchasingQty(null);
     }
   };
 
@@ -403,19 +422,19 @@ function BillingPageInner() {
             <div className="pt-4 mt-4 border-t border-slate-100 flex gap-2">
               <button
                 type="button"
-                disabled={purchasing}
+                disabled={purchasing || loading}
                 onClick={() => handleStartPayment(1)}
                 className="btn-primary flex-1 text-xs py-2"
               >
-                {purchasing ? 'Processing...' : 'Buy 1 Idea ($5)'}
+                {purchasing && purchasingQty === 1 ? 'Redirecting...' : 'Buy 1 Idea ($5)'}
               </button>
               <button
                 type="button"
-                disabled={purchasing}
+                disabled={purchasing || loading}
                 onClick={() => handleStartPayment(3)}
                 className="btn-secondary text-xs py-2 px-3"
               >
-                3 for $15
+                {purchasing && purchasingQty === 3 ? 'Redirecting...' : '3 for $15'}
               </button>
             </div>
           </div>
