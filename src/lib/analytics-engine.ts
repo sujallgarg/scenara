@@ -930,34 +930,46 @@ export async function generateIntelligenceReport(
         const model = getModel(modelName, {
           responseMimeType: 'application/json',
           temperature: 0.2,
-          maxOutputTokens: 600,
+          maxOutputTokens: 900,
         });
         const res = await withRetry(async () => model.generateContent(summaryPrompt), 2, 800);
         return res.response.text().trim();
       };
 
+      const topSupportArgs = simulation.interactions
+        .filter((i) => i.senderSentimentDelta > 0 && i.decisionRationale)
+        .slice(0, 3)
+        .map((i) => i.decisionRationale)
+        .join(' | ');
+      const topFrictionSummary = frictionPoints
+        .slice(0, 3)
+        .map((f) => `${f.title} (${f.severity})`)
+        .join(' | ');
+
       const summaryPrompt = `You are Scenara's Intelligence Engine. Summarize ONLY the observed facts below—never invent interventions, never force a positive verdict, and never claim skeptics were converted unless Positive Stance Changers > 0.
 Title: ${simulation.title}
 Domain: ${simulation.domain}
 Agents: ${totalAgents}, Rounds: ${simulation.rounds.length}, Interactions: ${simulation.interactions.length}
-Initial -> Final Support: ${initialDist.supportivePct.toFixed(1)}% -> ${finalDist.supportivePct.toFixed(1)}% (Opposed: ${initialDist.opposedPct.toFixed(1)}% -> ${finalDist.opposedPct.toFixed(1)}%)
+Initial -> Final Support: ${initialDist.supportivePct.toFixed(1)}% -> ${finalDist.supportivePct.toFixed(1)}% (Neutral: ${finalDist.neutralPct.toFixed(1)}%, Opposed: ${initialDist.opposedPct.toFixed(1)}% -> ${finalDist.opposedPct.toFixed(1)}%)
 Initial -> Final Sentiment Avg: ${initialDist.averageSentiment.toFixed(2)} -> ${finalDist.averageSentiment.toFixed(2)} (Delta: ${overallShift >= 0 ? '+' : ''}${overallShift.toFixed(2)})
 Initial -> Final Consensus: ${initialConsensus.toFixed(2)} -> ${finalConsensus.toFixed(2)} (Delta: ${consensusDelta >= 0 ? '+' : ''}${consensusDelta.toFixed(2)})
 Initial -> Final Polarization: ${initialDist.polarizationIndex.toFixed(2)} -> ${finalDist.polarizationIndex.toFixed(2)}
 Stance Changers: ${mindChangers.length} total (${positiveMindChangers} toward support, ${negativeMindChangers} toward opposition), Unchanged: ${unchangedCount}
-Primary Friction: ${frictionPoints[0]?.title || 'None'}
+Top Supportive Drivers: ${topSupportArgs || 'None observed'}
+Top Friction / Opposition Drivers: ${topFrictionSummary || 'None observed'}
 
 Rules:
-1. If sentiment declined or polarization increased while support remained high, explicitly explain that tension.
-2. Separate observed findings from recommendations/hypotheses.
-3. Do NOT claim any intervention converted skeptics if Positive Stance Changers == 0.
-4. Do NOT claim consensus solidified if Consensus Delta < 0.
+1. Give a balanced executive synthesis covering BOTH positive adoption drivers AND negative objections/friction risks.
+2. If sentiment declined or polarization increased while support remained high, explicitly explain that tension.
+3. Separate observed findings from recommendations/hypotheses.
+4. Do NOT claim any intervention converted skeptics if Positive Stance Changers == 0.
+5. Do NOT claim consensus solidified if Consensus Delta < 0.
 
 Output valid JSON matching:
 {
-  "headline": "Factual 6-10 word title",
-  "executiveSummary": "2-3 crisp sentences strictly grounded in the numbers above",
-  "primaryRecommendation": "1 sentence labeled as a recommended hypothesis to test",
+  "headline": "Factual 6-10 word title reflecting the true balance of support vs friction",
+  "executiveSummary": "3-4 crisp sentences strictly grounded in the numbers, covering both supportive momentum and key negative risks/objections",
+  "primaryRecommendation": "1 concrete sentence labeled as a recommended hypothesis to test, directly targeting the top friction driver",
   "confidenceScore": number between 0.25 and 0.95
 }`;
 

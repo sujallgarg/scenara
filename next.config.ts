@@ -10,6 +10,12 @@ const securityHeaders = [
     : []),
 ];
 
+const agentDiscoveryLinkHeader = [
+  '</.well-known/api-catalog>; rel="api-catalog"; type="application/linkset+json"',
+  '</llms.txt>; rel="service-doc"; type="text/markdown"',
+  '</sitemap.xml>; rel="sitemap"; type="application/xml"',
+].join(", ");
+
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   async headers() {
@@ -17,6 +23,13 @@ const nextConfig: NextConfig = {
       {
         source: "/(.*)",
         headers: securityHeaders,
+      },
+      {
+        source: "/",
+        headers: [
+          { key: "Link", value: agentDiscoveryLinkHeader },
+          { key: "Vary", value: "Accept" },
+        ],
       },
     ];
   },

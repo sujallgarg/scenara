@@ -331,7 +331,7 @@ export default function SettingsPage() {
                 <span>Scenara Default LLM</span>
               </div>
               <p className="text-[11px] text-slate-500 mt-1">
-                Managed server inference ({providerStatus?.model || 'Groq'}). No API key needed.
+                Managed server inference ({providerStatus?.model || 'Groq + NVIDIA Backup'}). No API key needed.
               </p>
             </button>
 

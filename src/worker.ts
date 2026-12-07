@@ -66,7 +66,8 @@ async function startWorker() {
   console.log('🚀 Scenara Autonomous Background Worker Daemon');
   console.log(`   PID: ${process.pid} | Node: ${process.version}`);
   console.log(`   Database: ${process.env.DATABASE_URL ? 'Configured' : 'Missing DATABASE_URL'}`);
-  console.log(`   Groq AI: ${process.env.GROQ_API_KEY ? 'Configured' : 'Missing GROQ_API_KEY'}`);
+  console.log(`   Groq AI (Primary): ${process.env.GROQ_API_KEY ? 'Configured' : 'Missing GROQ_API_KEY'}`);
+  console.log(`   NVIDIA Nemotron (Backup): ${process.env.NVIDIA_API_KEY ? 'Configured' : 'Missing NVIDIA_API_KEY'}`);
   console.log('====================================================');
 
   // Initial recovery of any crashed/stalled jobs from prior worker instances

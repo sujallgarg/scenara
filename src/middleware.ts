@@ -3,9 +3,19 @@ import type { NextRequest } from 'next/server';
 import { verifyTokenEdge } from '@/lib/jwt-edge';
 
 const PROTECTED_PREFIXES = ['/api/simulations', '/api/agents', '/api/billing'];
+const MARKDOWN_PUBLIC_PATHS = new Set(['/', '/login', '/register', '/privacy', '/terms']);
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
+
+  // Markdown for Agents content negotiation (Accept: text/markdown)
+  if (request.method === 'GET' && MARKDOWN_PUBLIC_PATHS.has(pathname)) {
+    const accept = (request.headers.get('accept') || '').toLowerCase();
+    if (accept.includes('text/markdown')) {
+      const url = new URL(`/api/markdown?path=${encodeURIComponent(pathname)}`, request.url);
+      return NextResponse.rewrite(url);
+    }
+  }
 
   // Allow worker route to authenticate via x-worker-secret header
   if (pathname.startsWith('/api/worker')) {
@@ -46,5 +56,15 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/api/simulations/:path*', '/api/agents/:path*', '/api/billing/:path*', '/api/worker/:path*'],
+  matcher: [
+    '/',
+    '/login',
+    '/register',
+    '/privacy',
+    '/terms',
+    '/api/simulations/:path*',
+    '/api/agents/:path*',
+    '/api/billing/:path*',
+    '/api/worker/:path*',
+  ],
 };
