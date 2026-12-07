@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import './globals.css';
 import AppShell from '@/components/AppShell';
 import { getSiteUrl } from '@/lib/seo';
+import { Analytics } from '@vercel/analytics/next';
 
 const siteUrl = getSiteUrl();
 const defaultTitle = 'Scenara — AI Multi-Agent Market & Startup Simulation Platform';
@@ -117,6 +118,7 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
         <AppShell>{children}</AppShell>
+        <Analytics />
       </body>
     </html>
   );
