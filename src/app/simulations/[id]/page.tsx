@@ -633,8 +633,8 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
           )}
 
           {/* Tab Navigation matching approved UI */}
-          <div className="bg-white border-b border-slate-200 px-8">
-            <nav className="flex space-x-8">
+          <div className="bg-white border-b border-slate-200 px-4 sm:px-8 overflow-x-auto">
+            <nav className="flex space-x-5 sm:space-x-8 min-w-max">
               {[
                 { id: 'cockpit' as TabType, label: 'Live Cockpit', icon: Play },
                 { id: 'population' as TabType, label: 'Agent Population', icon: Users },
@@ -648,13 +648,13 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
                   <button
                     key={tab.id}
                     onClick={() => handleTabChange(tab.id)}
-                    className={`py-3.5 px-1 border-b-2 font-semibold text-xs flex items-center gap-2 transition-colors ${
+                    className={`py-3 sm:py-3.5 px-1 border-b-2 font-semibold text-xs flex items-center gap-2 whitespace-nowrap transition-colors ${
                       isActive
                         ? 'border-emerald-600 text-emerald-600'
                         : 'border-transparent text-slate-500 hover:text-slate-900 hover:border-slate-300'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{tab.label}</span>
                   </button>
                 );
@@ -665,7 +665,7 @@ function SimulationHubInner({ simulationId }: { simulationId: string }) {
       )}
 
       {/* Main Hub Body */}
-      <div className="p-8 max-w-7xl mx-auto w-full flex-1">
+      <div className="p-4 sm:p-8 max-w-7xl mx-auto w-full flex-1">
         {/* Live Progress / Error Banner reflecting actual backend execution */}
         {(isRunning || simStatus === 'FAILED') && (
           <div className={`mb-6 rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${

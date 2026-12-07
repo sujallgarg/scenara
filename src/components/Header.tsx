@@ -32,14 +32,16 @@ export default function Header({ title, subtitle, badge, actions }: HeaderProps)
   };
 
   return (
-    <header className="h-16 bg-white border-b border-slate-200 px-8 flex items-center justify-between sticky top-0 z-20">
-      <div className="flex items-center gap-3">
+    <header className="min-h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 py-3 md:py-0 md:h-16 flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between sticky top-0 z-20">
+      <div className="flex items-center gap-3 min-w-0">
         {title && (
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-lg font-bold text-slate-900 tracking-tight">{title}</h1>
+          <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap">
+            <h1 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight truncate max-w-full sm:max-w-md lg:max-w-xl">
+              {title}
+            </h1>
             {badge && (
               <span
-                className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${getBadgeStyle(
+                className={`text-[11px] sm:text-xs font-semibold px-2 sm:px-2.5 py-0.5 rounded-full border shrink-0 ${getBadgeStyle(
                   badge.variant
                 )}`}
               >
@@ -48,15 +50,15 @@ export default function Header({ title, subtitle, badge, actions }: HeaderProps)
             )}
           </div>
         )}
-        {subtitle && <p className="text-xs text-slate-500 hidden md:block">{subtitle}</p>}
+        {subtitle && <p className="text-xs text-slate-500 hidden md:block shrink-0">{subtitle}</p>}
       </div>
 
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
         {actions}
 
         <Link
           href="/create"
-          className="btn-primary"
+          className="btn-primary whitespace-nowrap text-xs sm:text-sm px-3 py-1.5 sm:px-4 sm:py-2"
         >
           <Plus className="w-4 h-4 stroke-[2.5]" />
           <span>New Simulation</span>
