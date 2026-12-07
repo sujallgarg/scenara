@@ -3,6 +3,7 @@ import './globals.css';
 import AppShell from '@/components/AppShell';
 import { getSiteUrl } from '@/lib/seo';
 import { Analytics } from '@vercel/analytics/next';
+import { SpeedInsights } from '@vercel/speed-insights/next';
 
 const siteUrl = getSiteUrl();
 const defaultTitle = 'Scenara — AI Multi-Agent Market & Startup Simulation Platform';
@@ -119,6 +120,7 @@ export default function RootLayout({
         />
         <AppShell>{children}</AppShell>
         <Analytics />
+        <SpeedInsights />
       </body>
     </html>
   );
