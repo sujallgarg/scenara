@@ -22,10 +22,14 @@ Scenara helps founders, product teams, and strategists stress-test startup ideas
 - Business-model mentions, conditional purchase intent, explicit willingness-to-pay signals, and actual payment commitments (`0` in synthetic runs) are reported separately so conceptual interest is never conflated with proven willingness to pay.
 
 ## Public Pages
-- Home: /
-- Register: /register
-- Log In: /login
-- Privacy Policy: /privacy
-- Terms of Service: /terms
-- Sitemap: /sitemap.xml
-- Robots: /robots.txt
+- [Home](https://scenara.is-a.si/): Platform overview, sample simulation previews, and pricing summary.
+- [Register](https://scenara.is-a.si/register): Create a free Scenara account (includes 1 free idea simulation).
+- [Log In](https://scenara.is-a.si/login): Sign in to manage simulations, agents, reports, and billing.
+- [Privacy Policy](https://scenara.is-a.si/privacy): Data handling, encryption, and privacy practices.
+- [Terms of Service](https://scenara.is-a.si/terms): Terms governing platform usage and Idea Passes.
+
+## Agent & Discovery Resources
+- [API Catalog](https://scenara.is-a.si/.well-known/api-catalog): RFC 9727 Linkset catalog of Scenara's public API and discovery endpoints.
+- [Markdown Version (Home)](https://scenara.is-a.si/api/markdown?path=/): Clean Markdown representation of the homepage for AI agents.
+- [Sitemap](https://scenara.is-a.si/sitemap.xml): XML sitemap of indexable public pages.
+- [Robots & Content Signals](https://scenara.is-a.si/robots.txt): Crawler rules and AI Content-Signal preferences.

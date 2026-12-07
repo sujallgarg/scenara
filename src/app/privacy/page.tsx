@@ -13,7 +13,7 @@ export default function PrivacyPolicyPage() {
         </p>
         <p className="text-sm text-slate-600 leading-relaxed">
           Authentication uses secure HttpOnly session cookies. For privacy inquiries or data deletion requests, contact{' '}
-          <a href="mailto:hello@scenara.ai" className="text-emerald-600 underline">hello@scenara.ai</a>.
+          <a href="/api/contact" className="text-emerald-600 underline">hello@scenara.ai</a>.
         </p>
       </div>
     </div>

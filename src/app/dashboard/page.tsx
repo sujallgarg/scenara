@@ -13,6 +13,8 @@ import {
   Sparkles,
   Layers,
   ArrowUpRight,
+  KeyRound,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '@/lib/store';
 import Header from '@/components/Header';
@@ -34,6 +36,7 @@ export default function DashboardPage() {
   const { user, setUser, simulationsCache, setSimulationsCache } = useAppStore();
   const [simulations, setSimulations] = useState<SimulationItem[]>(simulationsCache || []);
   const [loading, setLoading] = useState(!simulationsCache);
+  const [showByoLlmPopup, setShowByoLlmPopup] = useState(false);
 
   useEffect(() => {
     async function loadDashboardData() {
@@ -69,6 +72,15 @@ export default function DashboardPage() {
             usedIdeasCount: authRes.user.usedIdeasCount ?? 0,
             canSimulate: authRes.user.canSimulate ?? true,
           });
+
+          try {
+            const tipKey = `scenara_byo_llm_tip_${authRes.user.id}`;
+            if (!window.localStorage.getItem(tipKey)) {
+              setShowByoLlmPopup(true);
+            }
+          } catch {
+            // Ignore localStorage access errors
+          }
         }
 
         if (simRes.simulations) {
@@ -101,8 +113,65 @@ export default function DashboardPage() {
     0
   );
 
+  const dismissByoLlmPopup = (goToSettings: boolean) => {
+    try {
+      if (user?.id) {
+        window.localStorage.setItem(`scenara_byo_llm_tip_${user.id}`, '1');
+      }
+    } catch {
+      // Ignore localStorage access errors
+    }
+    setShowByoLlmPopup(false);
+    if (goToSettings) {
+      router.push('/settings');
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
+      {showByoLlmPopup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-md w-full p-6 relative">
+            <button
+              type="button"
+              onClick={() => dismissByoLlmPopup(false)}
+              aria-label="Close"
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-700"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-4">
+              <KeyRound className="w-5 h-5" />
+            </div>
+
+            <h3 className="text-lg font-bold text-slate-900">
+              Unlock up to 100 AI Agents
+            </h3>
+            <p className="text-xs text-slate-600 mt-2 leading-relaxed">
+              You can run simulations with up to <strong className="text-slate-900">100 agents and 3 rounds</strong> by adding your own LLM API key (Groq, OpenAI, OpenRouter, Anthropic, or Gemini) in Settings — or continue with 15 agents on Scenara&apos;s default LLM.
+            </p>
+
+            <div className="mt-5 flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={() => dismissByoLlmPopup(true)}
+                className="btn-primary flex-1 justify-center text-xs py-2.5"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Add API Key in Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => dismissByoLlmPopup(false)}
+                className="btn-secondary justify-center text-xs py-2.5 px-4"
+              >
+                Maybe Later
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <Header
         title="Dashboard"
         subtitle="Multi-agent social simulation workspace"
