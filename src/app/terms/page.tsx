@@ -13,7 +13,7 @@ export default function TermsOfServicePage() {
         </p>
         <p className="text-sm text-slate-600 leading-relaxed">
           During the Beta phase, simulations using Scenara&apos;s built-in LLM are limited to 15 AI agents and 2 rounds per session (or up to 100 agents and 3 rounds when using your own verified LLM API). For support, contact{' '}
-          <a href="mailto:hello@scenara.ai" className="text-emerald-600 underline">hello@scenara.ai</a>.
+          <a href="/api/contact" className="text-emerald-600 underline">hello@scenara.ai</a>.
         </p>
       </div>
     </div>

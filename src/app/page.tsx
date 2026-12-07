@@ -575,7 +575,7 @@ export default function LandingPage() {
             <a href="#product" className="hover:text-slate-900">Product</a>
             <a href="#how-it-works" className="hover:text-slate-900">How It Works</a>
             <a href="#problem" className="hover:text-slate-900">About</a>
-            <a href="mailto:hello@scenara.ai" className="hover:text-slate-900">Contact</a>
+            <a href="/api/contact" className="hover:text-slate-900">hello@scenara.ai</a>
             <Link href="/privacy" className="hover:text-slate-900">Privacy Policy</Link>
             <Link href="/terms" className="hover:text-slate-900">Terms of Service</Link>
           </div>
