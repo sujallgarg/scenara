@@ -1,8 +1,14 @@
 import type { MetadataRoute } from 'next';
+import { headers } from 'next/headers';
 import { getSiteUrl } from '@/lib/seo';
 
-export default function sitemap(): MetadataRoute.Sitemap {
-  const baseUrl = getSiteUrl();
+export const dynamic = 'force-dynamic';
+
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const hdrs = await headers();
+  const host = hdrs.get('x-forwarded-host') || hdrs.get('host');
+  const proto = hdrs.get('x-forwarded-proto') || 'https';
+  const baseUrl = host ? `${proto}://${host}`.replace(/\/+$/, '') : getSiteUrl();
   const lastModified = new Date();
 
   return [

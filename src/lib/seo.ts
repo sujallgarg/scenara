@@ -7,7 +7,7 @@ export function getSiteUrl(): string {
     (process.env.VERCEL_PROJECT_PRODUCTION_URL
       ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
       : '') ||
-    'https://scenara.vercel.app';
+    'https://scenara.is-a.si';
 
   return raw.replace(/\/+$/, '');
 }
