@@ -175,7 +175,7 @@ export default function LandingPage() {
               </div>
 
               <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
-                Simulate a world of diverse AI personalities. Watch them evaluate your startup idea, challenge assumptions, debate possibilities, and reveal insights before you invest time and money.
+                Simulate a world of diverse AI personalities. Watch them evaluate your startup idea or test your marketing campaign before publishing, challenge assumptions, debate possibilities, and reveal insights before you invest time and money.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-2">
