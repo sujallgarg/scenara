@@ -8,7 +8,7 @@ import { SpeedInsights } from '@vercel/speed-insights/next';
 const siteUrl = getSiteUrl();
 const defaultTitle = 'Scenara — AI Multi-Agent Market & Startup Simulation Platform';
 const defaultDescription =
-  'Test your startup idea, pricing, or product strategy before you build it. Simulate 15 to 100 diverse AI personas debating across multiple rounds to uncover risks, objections, and market sentiment.';
+  'Test your startup idea, pricing, product strategy, or marketing campaign before you build or publish it. Simulate 15 to 100 diverse AI personas debating across multiple rounds to uncover risks, objections, and market sentiment.';
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
